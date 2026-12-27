@@ -754,7 +754,7 @@
            ${payActs}
            ${next ? `<button class="btn primary sm" data-act="status" data-id="${o.id}" data-to="${next[0]}">${next[1]}</button>` : ""}
            ${canCancel ? `<button class="btn ghost sm" data-act="cancel-order" data-id="${o.id}">Batalkan</button>` : ""}
-           <button class="btn ghost sm" data-act="print-order" data-id="${o.id}">${ic("printer")} Cetak struk</button>
+           ${ME.role === "waitress" ? "" : `<button class="btn ghost sm" data-act="print-order" data-id="${o.id}">${ic("printer")} Cetak struk</button>`}
            <button class="icon-btn danger" data-act="del-order" data-id="${o.id}" aria-label="Hapus">${ic("trash")}</button>
          </div>
        </div>
@@ -1802,7 +1802,9 @@
    function staffRows_(o) {
      const c = o.crew || {};
      const kasir = o.paidBy || (ME.role === "kasir" || ME.role === "admin" ? ME.name : "");
-     return [["Kasir", kasir], ["Dapur", c.dapur], ["Bar", c.bar], ["Waitress", c.waitress]].filter((x) => x[1]);
+     // struk yang dicetak admin memuat semua petugas; selain admin hanya kasir
+    const rows = ME.role === "admin" ? [["Kasir", kasir], ["Dapur", c.dapur], ["Bar", c.bar], ["Waitress", c.waitress]] : [["Kasir", kasir]];
+    return rows.filter((x) => x[1]);
    }
    function receiptHtml(o) {
      const s = S.settings || {};

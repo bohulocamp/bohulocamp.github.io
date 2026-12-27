@@ -1,3 +1,10 @@
+# Perubahan 20261227l: nama petugas di struk
+- Struk yang dicetak admin memuat Kasir, Dapur, Bar, Waitress. Struk yang dicetak selain admin hanya memuat Kasir.
+- Tombol "Cetak struk" di halaman Pesanan tidak tampil untuk waitress.
+- File berubah: `admin.js`, `admin.html`, `staf.html`. Aturan Firestore tidak berubah.
+
+---
+
 # Perubahan 20261227b: bar status di atas navigasi bawah
 - Bar status pelanggan (`#stateBar`: "Scan QR di mejamu untuk memesan.", kedai tutup, sesi berakhir, menunggu persetujuan gabung) kini menempel tepat di atas `#bottomNav`, tidak lagi di bawah header.
 - Bila bar keranjang ikut tampil, bar keranjang digeser ke atas bar status. Tinggi bar status dibaca otomatis (teks panjang boleh 2-3 baris), dan ruang kosong di akhir daftar menu ditambah agar menu terbawah tidak tertutup.
