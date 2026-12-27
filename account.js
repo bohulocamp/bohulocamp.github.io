@@ -3,7 +3,7 @@
   const b = document.createElement("button");
   b.className = "nav-item"; b.textContent = "Akun saya"; b.hidden = true;
   $("#nav").appendChild(b);
-  auth.onAuthStateChanged(() => setTimeout(() => { b.hidden = ME.role !== "admin"; }, 1500));
+  setInterval(() => { b.hidden = ME.role !== "admin"; }, 500);
   b.onclick = () => openModal({
     title: "Akun saya", small: true,
     body: `<form id="accForm" style="display:grid;gap:10px">
