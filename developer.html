@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="id"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><title>Panel Developer</title>
+<style>:root{color-scheme:light dark}body{font:16px system-ui;max-width:460px;margin:auto;padding:20px}form{display:grid;gap:10px;margin-bottom:24px}input,button{font:inherit;padding:10px}li{margin:8px 0}[hidden]{display:none!important}</style></head><body>
+<h2>Panel Developer</h2><p id="msg"></p>
+<form id="login"><input name="email" type="email" placeholder="Email developer" required><input name="pass" type="password" placeholder="Kata sandi" required><button>Masuk</button></form>
+<main id="app" hidden>
+<form id="add"><h3>Buat akun admin</h3><input name="username" placeholder="Nama pengguna" pattern="[a-z0-9]{3,20}" required><input name="pass" type="text" minlength="8" placeholder="Kata sandi awal (min. 8)" required><button>Buat</button></form>
+<ul id="list"></ul><h3>Permintaan reset</h3><button id="muat">Muat ulang</button><ul id="reqs"></ul><button id="out">Keluar</button></main>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="firebase-config.js"></script>
+<script>
+const auth = firebase.auth(), el = (i) => document.getElementById(i), say = (t) => (el("msg").textContent = t);
+async function load() {
+  const s = await db.collection("admins").get(); // ditolak aturan bila bukan developer
+  el("list").replaceChildren(...s.docs.map((d) => {
+    const x = d.data(), li = document.createElement("li"), b = document.createElement("button");
+    b.textContent = x.active ? "Nonaktifkan" : "Aktifkan";
+    b.onclick = () => d.ref.update({ active: !x.active }).then(load).catch((e) => say(e.message));
+    li.append(x.username + (x.active ? " " : " (nonaktif) "), b);
+    return li;
+  }));
+  await loadReqs(s.docs);
+}
+auth.onAuthStateChanged(async (u) => {
+  el("app").hidden = true; el("login").hidden = !!u;
+  if (!u) return;
+  try { await load(); el("app").hidden = false; say(""); }
+  catch (e) { say("Akun ini bukan developer."); auth.signOut(); }
+});
+el("login").onsubmit = (e) => { e.preventDefault(); const f = e.target;
+  auth.signInWithEmailAndPassword(f.email.value, f.pass.value).catch(() => say("Email atau kata sandi salah.")); };
+el("out").onclick = () => auth.signOut();
+async function buatLogin(pass) {
+  const app2 = firebase.apps.find((a) => a.name === "baru") || firebase.initializeApp(firebaseConfig, "baru");
+  await app2.auth().setPersistence(firebase.auth.Auth.Persistence.NONE);
+  const email = "a" + Date.now() + "@admin.sudutkopi.app";
+  const uid = (await app2.auth().createUserWithEmailAndPassword(email, pass)).user.uid;
+  await app2.auth().signOut();
+  return { email, uid };
+}
+async function loadReqs(admins) {
+  const s = await db.collection("resets").orderBy("at", "desc").limit(20).get();
+  el("reqs").replaceChildren(...s.docs.map((r) => {
+    const x = r.data(), li = document.createElement("li"), sel = document.createElement("select"),
+      pw = document.createElement("input"), ok = document.createElement("button"), no = document.createElement("button");
+    admins.forEach((d) => sel.add(new Option(d.data().username, d.id, false, d.data().username === x.username)));
+    pw.placeholder = "Kata sandi baru (min. 8)";
+    ok.textContent = "Reset"; no.textContent = "Hapus permintaan";
+    no.onclick = () => r.ref.delete().then(load).catch((e) => say(e.message));
+    ok.onclick = async () => {
+      const lama = admins.find((d) => d.id === sel.value);
+      if (!lama || pw.value.length < 8) return say("Pilih akun dan isi kata sandi minimal 8 karakter.");
+      const { username } = lama.data();
+      if (!confirm("Reset akun " + username + "? Pastikan pemiliknya sudah Anda hubungi.")) return;
+      ok.disabled = true;
+      try {
+        const baru = await buatLogin(pw.value), w = db.batch();
+        w.set(db.collection("admins").doc(baru.uid), { username, active: true });
+        w.set(db.collection("logins").doc(username), baru);
+        w.delete(lama.ref); w.delete(r.ref);
+        await w.commit();
+        alert("Berhasil. Kirim ke pemilik:\nNama pengguna: " + username + "\nKata sandi: " + pw.value);
+        load();
+      } catch (e) { say(e.message); ok.disabled = false; }
+    };
+    li.append(x.nama + " · WA " + x.wa + " · pengguna: " + (x.username || "(lupa)"), document.createElement("br"), sel, pw, ok, no);
+    return li;
+  }));
+}
+el("muat").onclick = () => load().catch((e) => say(e.message));
+el("add").onsubmit = async (e) => {
+  e.preventDefault();
+  const f = e.target, username = f.username.value, btn = f.querySelector("button");
+  btn.disabled = true;
+  try {
+    const login = db.collection("logins").doc(username);
+    if ((await login.get()).exists) throw new Error("Nama pengguna sudah dipakai.");
+    const { email, uid } = await buatLogin(f.pass.value);
+    const w = db.batch();
+    w.set(db.collection("admins").doc(uid), { username, active: true });
+    w.set(login, { email, uid });
+    await w.commit();
+    f.reset(); say("Akun " + username + " dibuat."); load();
+  } catch (x) { say(x.message); }
+  btn.disabled = false;
+};
+</script></body></html>
