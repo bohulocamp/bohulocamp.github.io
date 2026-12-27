@@ -1,3 +1,20 @@
+# Perubahan 20261227b: bar status di atas navigasi bawah
+- Bar status pelanggan (`#stateBar`: "Scan QR di mejamu untuk memesan.", kedai tutup, sesi berakhir, menunggu persetujuan gabung) kini menempel tepat di atas `#bottomNav`, tidak lagi di bawah header.
+- Bila bar keranjang ikut tampil, bar keranjang digeser ke atas bar status. Tinggi bar status dibaca otomatis (teks panjang boleh 2-3 baris), dan ruang kosong di akhir daftar menu ditambah agar menu terbawah tidak tertutup.
+- File berubah: `index.html` (letak elemen), `style.css`, `app.js`. Hanya tampilan, aturan Firestore tidak berubah.
+- Belum diuji di browser. Cek di HP: buka `index.html` tanpa `?meja=`, lalu dengan QR meja yang valid (bar harus hilang), dan coba dengan 1 item di keranjang pada kedai yang sedang tutup.
+
+---
+
+# Perubahan 20261227: hemat baca Firestore
+- Panel admin/staf (`admin.js`) tidak lagi memuat seluruh riwayat tiap kali dibuka: pesanan dan pembayaran hanya 2 hari terakhir (kemarin + hari ini), maks. 150 / 100 dokumen; chat maks. 30; kritik & saran maks. 50. Atur di konstanta `LOAD` (dekat `startListeners`). Riwayat lama tetap ada di menu Rekap.
+- Aplikasi pelanggan (`app.js`) hanya membaca dokumen meja dari QR (1 baca), bukan seluruh koleksi `tables`. Bila meja tidak ketemu, otomatis memakai cara lama.
+- File berubah: `admin.js`, `app.js`, `admin.html`, `staf.html`, `index.html` (nomor versi). Aturan Firestore TIDAK berubah, tidak perlu deploy rules, dan tidak butuh indeks baru.
+- Perangkat yang dibiarkan menyala berhari-hari tetap memakai batas "2 hari" sejak terakhir dimuat; muat ulang sekali sehari bila perlu.
+- Belum diuji terhadap Firebase sungguhan (hanya cek sintaks). Uji: buka panel admin dan kasir, buat 1 pesanan dari HP lewat QR, pastikan pesanan muncul dan status bisa diubah.
+
+---
+
 # Perubahan 20261223b: modal gabung meja
 - Modal di tengah layar dengan latar gelap, input dan tombol bergaya baru, nama pembuka meja ditampilkan.
 - File berubah: `join.js`, `style.css`, `index.html`, `firestore.rules`.

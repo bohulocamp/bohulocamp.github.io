@@ -58,6 +58,7 @@
       if ((b - a) / 86400000 + 1 > MAX_DAYS) { R.state = "error"; R.err = `Rentang maksimal ${MAX_DAYS} hari.`; return draw(); }
   
       const my = ++R.token;
+      ["rkRows", "rkTrail", "rkCancel", "rkDaily"].forEach((k) => { delete S.pages[k]; });
       R.state = "loading"; R.err = ""; draw();
       try {
         const TSt = firebase.firestore.Timestamp;
@@ -164,8 +165,19 @@
       cancels.sort((a, b) => a.date - b.date);
       const cancelTotal = cancels.reduce((a, c) => a + c.value, 0);
   
+      // Jejak petugas: semua pesanan di periode ini (termasuk yang belum selesai / batal)
+      const trail = orders.map((o) => {
+        const items = o.items || [], c = o.crew || {};
+        return {
+          code: o.code || o.id, date: toDate(o.createdAt) || new Date(), meja: o.mejaName || "-", area: o.area || "",
+          itemsText: items.map((i) => `${i.qty}x ${i.name}`).join(", "), qty: items.reduce((a, i) => a + (Number(i.qty) || 0), 0),
+          paidBy: o.paidBy || "-", dapur: c.dapur || "-", bar: c.bar || "-", waitress: c.waitress || "-",
+          status: (STATUS[o.status] || {}).label || o.status
+        };
+      }).sort((a, b) => a.date - b.date);
+
       return {
-        from, to, days: byDay.size, truncated, totalDocs: orders.length,
+        trail, from, to, days: byDay.size, truncated, totalDocs: orders.length,
         revenue, count: sales.length, itemsSold, avg: sales.length ? Math.round(revenue / sales.length) : 0, service, tax,
         daily: [...byDay.values()],
         topItems: Object.values(byItem).sort((a, b) => b.qty - a.qty || b.revenue - a.revenue),
@@ -222,11 +234,12 @@
         <div class="card stat"><div class="stat-ic o">${ic("coffee")}</div><div><small>Item terjual</small><b>${num(d.itemsSold)}</b></div></div>
       </div>`;
   
+      const dayPg = pageOf("rkDaily", d.daily);
       const dailyTable = d.days > 1 ? `<div class="card pad">
           <div class="section-title">Pendapatan per hari</div>
-          <div class="rk-scroll rk-max"><table class="rk-table"><thead><tr><th>Tanggal</th><th class="r">Pesanan</th><th class="r">Item</th><th class="r">Pendapatan</th></tr></thead><tbody>
-          ${d.daily.map((x) => `<tr class="${x.orders ? "" : "dim"}"><td>${esc(fmtDay(x.date))}</td><td class="r">${num(x.orders)}</td><td class="r">${num(x.items)}</td><td class="r">${rupiah(x.revenue)}</td></tr>`).join("")}
-          </tbody></table></div></div>` : "";
+          <div class="rk-scroll"><table class="rk-table"><thead><tr><th>Tanggal</th><th class="r">Pesanan</th><th class="r">Item</th><th class="r">Pendapatan</th></tr></thead><tbody>
+          ${dayPg.items.map((x) => `<tr class="${x.orders ? "" : "dim"}"><td>${esc(fmtDay(x.date))}</td><td class="r">${num(x.orders)}</td><td class="r">${num(x.items)}</td><td class="r">${rupiah(x.revenue)}</td></tr>`).join("")}
+          </tbody></table></div>${dayPg.nav}</div>` : "";
   
       const methodTable = `<div class="card pad">
           <div class="section-title">Metode pembayaran</div>
@@ -245,14 +258,13 @@
           ${barRows(d.cats, (x) => x.revenue, (x) => `${rupiah(x.revenue)} <span class="muted sm">&middot; ${num(x.qty)} item</span>`, 10)}
         </div>`;
   
-      const SHOW = 200;
-      const orderRows = d.rows.slice().reverse().slice(0, SHOW);
+      const rowPg = pageOf("rkRows", d.rows.slice().reverse());
       const list = `<div class="card pad">
           <div class="section-title">Daftar pesanan</div>
           <div class="rk-scroll"><table class="rk-table rk-orders"><thead><tr><th>Kode</th><th>Waktu</th><th>Meja</th><th>Item</th><th>Metode</th><th class="r">Total</th></tr></thead><tbody>
-          ${orderRows.map((r) => `<tr><td><b>${esc(r.code)}</b></td><td class="nw">${esc(fmtDT(r.date))}</td><td class="nw">${esc(r.meja)}</td><td>${esc(r.itemsText)}</td><td class="nw">${esc(r.method)}${r.paidBy ? `<br><small>oleh ${esc(r.paidBy)}</small>` : ""}</td><td class="r nw">${rupiah(r.total)}</td></tr>`).join("")}
+          ${rowPg.items.map((r) => `<tr><td><b>${esc(r.code)}</b></td><td class="nw">${esc(fmtDT(r.date))}</td><td class="nw">${esc(r.meja)}</td><td>${esc(r.itemsText)}</td><td class="nw">${esc(r.method)}${r.paidBy ? `<br><small>oleh ${esc(r.paidBy)}</small>` : ""}</td><td class="r nw">${rupiah(r.total)}</td></tr>`).join("")}
           </tbody></table></div>
-          ${d.rows.length > SHOW ? `<p class="muted sm rk-note">Menampilkan ${SHOW} pesanan terbaru dari ${num(d.rows.length)}. Seluruh pesanan ada di file Excel dan PDF.</p>` : ""}
+          ${rowPg.nav}
         </div>`;
   
       return head + stats
@@ -260,19 +272,35 @@
         + `<div class="dash-cols rk-cols">${dailyTable || methodTable}${top}</div>`
         + `<div class="dash-cols rk-cols">${dailyTable ? methodTable : cats}${dailyTable ? cats : ""}</div>`
         + (sk ? `<p class="muted sm rk-note">${sk}</p>` : "")
-        + list + cancelCard(d);
+        + list + cancelCard(d) + trailCard(d);
     }
 
-    const hasData = (d) => !!d && (d.count > 0 || d.cancels.length > 0);
+    const hasData = (d) => !!d && (d.count > 0 || d.cancels.length > 0 || d.trail.length > 0);
+
+    const TRAIL_HEAD = ["No", "Kode", "Waktu", "Meja", "Area", "Item", "Jml item", "Diterima oleh", "Dapur", "Bar", "Waitress", "Status"];
+    function trailCard(d) {
+      if (!d.trail.length) return "";
+      const pg = pageOf("rkTrail", d.trail.slice().reverse());
+      return `<div class="card pad mt">
+          <div class="section-title">Jejak Petugas</div>
+          <div class="rk-scroll"><table class="rk-table"><thead><tr>${TRAIL_HEAD.map((h) => `<th class="nw">${h}</th>`).join("")}</tr></thead><tbody>
+          ${pg.items.map((r, i) => `<tr><td>${d.trail.length - pg.from - i}</td><td class="nw"><b>${esc(r.code)}</b></td><td class="nw">${esc(fmtDT(r.date))}</td><td class="nw">${esc(r.meja)}</td><td class="nw">${esc(r.area || "-")}</td><td style="min-width:180px">${esc(r.itemsText)}</td><td class="r">${num(r.qty)}</td><td>${esc(r.paidBy)}</td><td>${esc(r.dapur)}</td><td>${esc(r.bar)}</td><td>${esc(r.waitress)}</td><td class="nw">${esc(r.status)}</td></tr>`).join("")}
+          </tbody></table></div>
+          <p class="muted sm rk-note">"Diterima oleh" adalah penerima pembayaran.</p>
+          ${pg.nav}
+        </div>`;
+    }
 
     function cancelCard(d) {
       if (!d.cancels.length) return "";
+      const pg = pageOf("rkCancel", d.cancels.slice().reverse());
       return `<div class="card pad mt">
           <div class="section-title">Pembatalan &middot; ${num(d.cancels.length)} catatan &middot; ${rupiah(d.cancelTotal)}</div>
-          <div class="rk-scroll rk-max"><table class="rk-table"><thead><tr><th>Kode</th><th>Waktu batal</th><th>Meja</th><th>Jenis</th><th>Item</th><th>Alasan</th><th class="r">Nilai</th></tr></thead><tbody>
-          ${d.cancels.slice().reverse().map((c) => `<tr><td><b>${esc(c.code)}</b></td><td class="nw">${esc(fmtDT(c.date))}</td><td class="nw">${esc(c.meja)}</td><td class="nw">${esc(c.kind)}</td><td>${esc(c.kind === "Item dibatalkan" ? c.qty + "x " + c.item : c.item)}</td><td>${esc(c.reason || "-")}</td><td class="r nw">${rupiah(c.value)}</td></tr>`).join("")}
+          <div class="rk-scroll"><table class="rk-table"><thead><tr><th>Kode</th><th>Waktu batal</th><th>Meja</th><th>Jenis</th><th>Item</th><th>Alasan</th><th class="r">Nilai</th></tr></thead><tbody>
+          ${pg.items.map((c) => `<tr><td><b>${esc(c.code)}</b></td><td class="nw">${esc(fmtDT(c.date))}</td><td class="nw">${esc(c.meja)}</td><td class="nw">${esc(c.kind)}</td><td>${esc(c.kind === "Item dibatalkan" ? c.qty + "x " + c.item : c.item)}</td><td>${esc(c.reason || "-")}</td><td class="r nw">${rupiah(c.value)}</td></tr>`).join("")}
           </tbody></table></div>
           <p class="muted sm rk-note">Nilai pembatalan tidak termasuk dalam pendapatan.</p>
+          ${pg.nav}
         </div>`;
     }
   
@@ -446,6 +474,16 @@
       ], d.cancels.map((x, i) => ({ ...x, no: i + 1, date: xlDate(x.date), ordered: xlDate(x.ordered) })),
       { code: "Total", qty: d.cancels.reduce((a, x) => a + x.qty, 0), value: d.cancelTotal });
       s6.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: 11 } };
+
+      /* --- Jejak Petugas --- */
+      const s7 = wb.addWorksheet("Jejak Petugas", { views: [{ state: "frozen", ySplit: 1 }] });
+      const keys = ["no", "code", "date", "meja", "area", "itemsText", "qty", "paidBy", "dapur", "bar", "waitress", "status"];
+      const widths = [6, 14, 18, 14, 12, 44, 10, 16, 18, 18, 18, 16];
+      table(s7, 1, TRAIL_HEAD.map((h, i) => ({
+        h, key: keys[i], w: widths[i], wrap: [5, 7, 8, 9, 10].includes(i), right: i === 0 || i === 6,
+        ...(keys[i] === "date" ? { fmt: "dd/mm/yyyy hh:mm" } : {})
+      })), d.trail.map((x, i) => ({ ...x, no: i + 1, date: xlDate(x.date) })));
+      s7.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: 12 } };
       return wb;
     }
   
@@ -578,13 +616,26 @@
         });
       }
 
+      // Jejak petugas (halaman melintang karena kolomnya banyak)
+      if (d.trail.length) {
+        doc.addPage("a4", "landscape");
+        y = heading("Jejak Petugas", 50);
+        doc.autoTable({ ...common, startY: y,
+          head: [TRAIL_HEAD],
+          body: d.trail.map((r, i) => [i + 1, r.code, fmtDT(r.date), r.meja, r.area || "-", r.itemsText, r.qty, r.paidBy, r.dapur, r.bar, r.waitress, r.status]),
+          styles: { ...common.styles, fontSize: 7.5 },
+          columnStyles: { 0: { halign: "right", cellWidth: 24 }, 1: { cellWidth: 62 }, 2: { cellWidth: 62 }, 3: { cellWidth: 46 }, 4: { cellWidth: 46 }, 6: { halign: "right", cellWidth: 28 }, 7: { cellWidth: 56 }, 8: { cellWidth: 56 }, 9: { cellWidth: 56 }, 10: { cellWidth: 56 }, 11: { cellWidth: 54 } },
+          didParseCell: right([0, 6])
+        });
+      }
+
       // Nomor halaman
       const n = doc.internal.getNumberOfPages();
       for (let p = 1; p <= n; p++) {
         doc.setPage(p);
         doc.setFont("helvetica", "normal"); doc.setFontSize(8); doc.setTextColor(...MUTED);
         doc.text(`${brand} - Rekap Penjualan`, M, doc.internal.pageSize.getHeight() - 24);
-        doc.text(`Halaman ${p} dari ${n}`, W - M, doc.internal.pageSize.getHeight() - 24, { align: "right" });
+        doc.text(`Halaman ${p} dari ${n}`, doc.internal.pageSize.getWidth() - M, doc.internal.pageSize.getHeight() - 24, { align: "right" });
       }
       return doc;
     }

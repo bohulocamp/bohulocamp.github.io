@@ -47,6 +47,20 @@ const rupiah = (n) => "Rp " + n.toLocaleString("id-ID");
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 const findItem = (id) => MENU.find((x) => String(x.id) === String(id));
+const SOLD = new Set(); // id menu yang stoknya habis (settings/soldout)
+const isSold = (id) => SOLD.has(String(id));
+function setSold(ids) { SOLD.clear(); (ids || []).forEach((id) => SOLD.add(String(id))); }
+// buang menu yang sudah tidak ada / habis dari keranjang; mengembalikan nama menu yang habis
+function cleanCart() {
+  const habis = [];
+  Object.keys(state.cart).forEach((id) => {
+    const m = findItem(id);
+    if (m && isSold(id)) habis.push(m.name);
+    if (!m || isSold(id)) delete state.cart[id];
+  });
+  saveCart();
+  return habis;
+}
 
 /* ---------- State ---------- */
 const state = {
@@ -63,6 +77,8 @@ function loadName() {
   try { return cleanName(localStorage.getItem("outletmu_name") || ""); } catch (e) { return ""; }
 }
 function cleanName(v) { return String(v || "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 30); }
+// nama tamu yang bergabung: terkunci sesuai nama saat minta gabung (lihat join.js)
+function lockedName() { return typeof Gabung !== "undefined" ? Gabung.lockedName() : ""; }
 function saveName() { try { localStorage.setItem("outletmu_name", state.name); } catch (e) { /* diabaikan */ } }
 function loadCart() {
   try { return JSON.parse(localStorage.getItem("outletmu_cart")) || {}; } catch (e) { return {}; }
@@ -109,6 +125,7 @@ function visibleItems() {
 
 function actionHTML(m) {
   const qty = state.cart[m.id] || 0;
+  if (isSold(m.id)) return `<button class="add-btn" disabled aria-disabled="true" aria-label="${esc(m.name)}: stok habis">${icon("plus")}</button>`;
   if (!Session.canOrder()) {
     // mode lihat-saja: kedai tutup / sesi meja berakhir / bukan dari QR meja
     return qty > 0
@@ -126,7 +143,7 @@ function actionHTML(m) {
 }
 
 function imgHTML(m, cls) {
-  return `<div class="${cls}" style="background-image:url('${m.img}')" data-bg="${m.img}">${m.best ? `<span class="tag">${icon("star")}Best Seller</span>` : ""}</div>`;
+  return `<div class="${cls}" style="background-image:url('${m.img}')" data-bg="${m.img}">${m.best ? `<span class="tag">${icon("star")}Best Seller</span>` : ""}${isSold(m.id) ? `<span class="sold-badge">Stok Habis</span>` : ""}</div>`;
 }
 
 function cardHTML(m) {
@@ -214,6 +231,7 @@ function renderCartBar(bump) {
 
 const MAX_LINES = 12, MAX_QTY = 99; // sama dengan batas di firestore.rules
 function changeQty(id, delta) {
+  if (delta > 0 && isSold(id)) { toast("Stok menu ini habis.", "warn", "info"); return; }
   if (delta > 0 && !Session.canOrder()) { toast(Session.blockText(), "warn", "info"); return; }
   if (delta > 0 && !state.cart[id] && Object.keys(state.cart).length >= MAX_LINES) { toast(`Maksimal ${MAX_LINES} jenis menu per pesanan.`, "warn", "info"); return; }
   if (delta > 0 && (state.cart[id] || 0) >= MAX_QTY) { toast(`Maksimal ${MAX_QTY} porsi per menu.`, "warn", "info"); return; }
@@ -294,7 +312,8 @@ function renderSheet() {
         </div>
         <button class="ci-del" data-act="del" data-id="${m.id}" aria-label="Hapus">${icon("trash")}</button>
       </div>`).join("") +
-    `<input class="note" id="custName" type="text" maxlength="30" autocomplete="name" value="${esc(state.name)}" placeholder="${nameRequired() ? "Nama pemesan (wajib)" : "Nama pemesan (opsional)"}">
+    `<input class="note" id="custName" type="text" maxlength="30" autocomplete="name" value="${esc(lockedName() || state.name)}" ${lockedName() ? "readonly" : ""} placeholder="${nameRequired() ? "Nama pemesan (wajib)" : "Nama pemesan (opsional)"}">
+     ${lockedName() ? `<small class="name-lock">Nama sesuai saat bergabung, tidak bisa diubah.</small>` : ""}
      <textarea class="note" id="orderNote" rows="2" maxlength="200" placeholder="Catatan pesanan (opsional)">${esc(state.note)}</textarea>`;
 
   const f = Session.fee(total);
@@ -341,7 +360,7 @@ function renderSheet() {
 function startChoice() {
   if (!Session.canOrder()) { toast(Session.blockText(), "warn", "info"); return; }
   if (typeof Pay !== "undefined" && Pay.active()) { toast("Selesaikan dulu pembayaran pesanan sebelumnya.", "warn", "info"); return; }
-  state.name = cleanName($("#custName") ? $("#custName").value : state.name);
+  state.name = lockedName() || cleanName($("#custName") ? $("#custName").value : state.name);
   saveName();
   if (nameRequired() && !state.name) { toast("Isi nama pemesan dulu.", "warn", "info"); const ni = $("#custName"); if (ni) ni.focus(); return; }
   state.choosing = true;
@@ -358,7 +377,18 @@ function renderStateBar() {
   const bar = $("#stateBar");
   bar.hidden = !t;
   bar.innerHTML = t ? icon("info") + `<span>${esc(t)}</span>` : "";
+  syncStateBar();
 }
+
+// Bar status menempel di atas navigasi bawah: geser bar keranjang dan tambah ruang sesuai tingginya
+function syncStateBar() {
+  const bar = $("#stateBar");
+  const on = !!bar && !bar.hidden;
+  document.body.classList.toggle("has-state", on);
+  document.documentElement.style.setProperty("--state-h", on ? bar.offsetHeight + 8 + "px" : "0px");
+}
+if (window.ResizeObserver && $("#stateBar")) new ResizeObserver(syncStateBar).observe($("#stateBar")); // teks bisa membungkus jadi 2-3 baris
+window.addEventListener("resize", syncStateBar);
 
 /* Dipanggil saat mode sesi / jam buka berubah */
 function onSession() {
@@ -387,7 +417,7 @@ async function placeOrder(when) {
   const note = ($("#orderNote")?.value || "").trim().slice(0, 200);
   // tombol bayar lain ikut dikunci supaya pesanan tidak terkirim dua kali
   ["#btnPayNow", "#btnPayLater", "#btnChooseBack"].forEach((s) => { const b = $(s); if (b) b.disabled = true; });
-  state.name = cleanName($("#custName") ? $("#custName").value : state.name);
+  state.name = lockedName() || cleanName($("#custName") ? $("#custName").value : state.name);
   saveName();
   if (nameRequired() && !state.name) { toast("Isi nama pemesan dulu.", "warn", "info"); const ni = $("#custName"); if (ni) ni.focus(); return; }
   const { count, total } = cartTotals();
@@ -512,7 +542,7 @@ document.addEventListener("click", (e) => {
 });
 
 document.addEventListener("input", (e) => {
-  if (e.target.id === "custName") { state.name = cleanName(e.target.value); saveName(); }
+  if (e.target.id === "custName" && !lockedName()) { state.name = cleanName(e.target.value); saveName(); }
   if (e.target.id === "orderNote") state.note = e.target.value;
 });
 
@@ -529,14 +559,34 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeSheet
 const TABLE = { id: "", name: OUTLET.meja, area: OUTLET.area };
 const REMOTE = { cfg: {}, table: null, has: false }; // pengaturan outlet + meja hasil scan QR
 
+// Meja: cukup dokumen meja dari QR (1 baca), bukan seluruh koleksi. Tanpa parameter meja cukup
+// memeriksa apakah ada meja (1 baca). Bila meja dari QR tidak ketemu (mis. beda huruf besar/kecil),
+// baru membaca semua meja seperti sebelumnya.
+async function findTable() {
+  const raw = new URLSearchParams(location.search).get("meja") || "";
+  if (raw) {
+    try {
+      const d = await db.collection("tables").doc(raw).get();
+      if (d.exists) return { has: true, table: { id: d.id, ...d.data() } };
+    } catch (e) { /* id tidak sah: lanjut ke bacaan penuh */ }
+  } else {
+    const one = await db.collection("tables").limit(1).get();
+    return { has: !one.empty, table: null };
+  }
+  const all = await db.collection("tables").get();
+  const param = raw.toLowerCase();
+  const doc = all.docs.find((d) => d.id.toLowerCase() === param); // ketat: harus dari QR meja yang valid
+  return { has: !all.empty, table: doc ? { id: doc.id, ...doc.data() } : null };
+}
+
 async function loadRemote() {
   if (typeof db === "undefined") return;
   try {
-    const [sSnap, cSnap, mSnap, tSnap] = await Promise.all([
+    const [sSnap, cSnap, mSnap, tInfo] = await Promise.all([
       db.doc("settings/outlet").get(),
       db.collection("categories").get(),
       db.collection("menu").get(),
-      db.collection("tables").get()
+      findTable()
     ]);
     if (mSnap.empty) return; // belum ada data di Firestore: pakai data dummy
 
@@ -551,17 +601,16 @@ async function loadRemote() {
     }
 
     const sold = ((await db.doc("settings/soldout").get()).data() || {}).ids || [];
-    const items = mSnap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((m) => m.active !== false && !sold.includes(m.id)).sort(byOrder);
+    const items = mSnap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((m) => m.active !== false).sort(byOrder);
+    setSold(sold);
     let cats = cSnap.docs.map((d) => d.data()).sort(byOrder).map((c) => c.name);
     if (!cats.length) cats = [...new Set(items.map((m) => m.cat).filter(Boolean))];
     MENU.splice(0, MENU.length, ...items);
     CATEGORIES.splice(0, CATEGORIES.length, "Semua", ...cats);
 
-    const tables = tSnap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(byOrder);
-    if (tables.length) {
-      const param = (new URLSearchParams(location.search).get("meja") || "").toLowerCase();
+    if (tInfo.has) {
       REMOTE.has = true;
-      const t = tables.find((x) => x.id.toLowerCase() === param); // ketat: harus dari QR meja yang valid
+      const t = tInfo.table;
       if (t) {
         REMOTE.table = t;
         TABLE.id = t.id;
@@ -572,9 +621,8 @@ async function loadRemote() {
       }
     }
 
-    // Buang item keranjang yang sudah tidak ada di menu
-    Object.keys(state.cart).forEach((id) => { if (!findItem(id)) delete state.cart[id]; });
-    saveCart();
+    // Buang item keranjang yang sudah tidak ada di menu atau stoknya habis
+    cleanCart();
   } catch (e) {
     console.warn("Memakai data dummy:", e.message);
   }
@@ -626,16 +674,30 @@ async function menuChangedFor(entries) {
     const mSnap = await db.collection("menu").get({ source: "server" });
     if (mSnap.empty) return false;
     const sold = ((await db.doc("settings/soldout").get({ source: "server" })).data() || {}).ids || [];
-    const items = mSnap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((m) => m.active !== false && !sold.includes(m.id)).sort((a, b) => (a.order || 0) - (b.order || 0));
+    const items = mSnap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((m) => m.active !== false).sort((a, b) => (a.order || 0) - (b.order || 0));
+    setSold(sold);
     MENU.splice(0, MENU.length, ...items);
-    Object.keys(state.cart).forEach((id) => { if (!findItem(id)) delete state.cart[id]; });
-    saveCart();
+    cleanCart();
     renderMenu();
     renderCartBar();
     const now = entries.map(({ m, qty }) => ({ m: findItem(m.id), qty }));
-    if (now.some((e) => !e.m)) return true; // ada menu yang sudah dihapus / dinonaktifkan
+    if (now.some((e) => !e.m || isSold(e.m.id))) return true; // ada menu yang dihapus / dinonaktifkan / habis
     return menuSnapshot(now) !== before;
   } catch (err) { return false; }
+}
+
+/* ---------- Stok habis: langsung berubah tanpa muat ulang ---------- */
+function watchSoldOut() {
+  if (typeof db === "undefined") return;
+  db.doc("settings/soldout").onSnapshot((s) => {
+    setSold((s.data() || {}).ids);
+    const habis = cleanCart();
+    if (habis.length) toast(`Stok habis, dikeluarkan dari keranjang: ${habis.join(", ")}`, "warn", "info");
+    renderMenu();
+    renderCartBar();
+    if ($("#sheet").classList.contains("show") && !orderDone && !(typeof Bill !== "undefined" && Bill.isOpen())) renderSheet();
+    hydrateIcons();
+  }, (e) => console.warn("Stok habis tidak terpantau:", e.code || e.message));
 }
 
 /* ---------- Init ---------- */
@@ -647,5 +709,6 @@ async function init() {
   Session.onChange(onSession);
   renderChips();
   onSession();
+  watchSoldOut();
 }
 window.appReady = init(); // live.js menunggu ini sebelum memulai notifikasi & chat

@@ -360,3 +360,10 @@ select[data-cat]{min-width:120px;border:1px solid var(--line);background:#fff;bo
 select[data-cat]:focus{border-color:var(--green);box-shadow:0 0 0 3px rgba(18,122,80,.12)}
 #staffForm,#staffEdit,#counterForm{gap:0!important}
 #counterForm p{margin-bottom:12px}
+
+/* Paginasi & filter tanggal */
+.pager{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:12px;margin:16px 0 4px;font-size:13px;color:var(--muted);grid-column:1/-1}
+.pager button:disabled{opacity:.4;cursor:default}
+.date-pills{align-items:center}
+.order.readonly [data-act]:not([data-act^="print"]){display:none}
+.date-pills + p.muted{margin:-6px 0 14px}

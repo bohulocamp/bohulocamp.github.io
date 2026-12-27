@@ -33,6 +33,14 @@ const Gabung = (() => {
     hostName = n;
     db.collection("tableHosts").doc(sid).set({ name: n }).catch(() => {});
   }
+  // tamu yang diizinkan gabung: Nama Pemesan = nama saat minta gabung, dan terkunci
+  let locked = "";
+  function lockOrderName(joinName) {
+    locked = cleanName(joinName); // state, cleanName, saveName ada di app.js
+    if (!locked) return;
+    state.name = locked;
+    saveName();
+  }
   function beep() {
     try {
       const c = new AudioContext(), o = c.createOscillator();
@@ -75,7 +83,7 @@ const Gabung = (() => {
     publishName();
     const now = Session.sid();
     if (!now || now === sid || Session.mode() !== "ok") return;
-    sid = now; status = ""; opener = false; hostName = "";
+    sid = now; status = ""; opener = false; hostName = ""; locked = "";
     show();
     off.forEach((f) => f()); off = [];
     uid = await ready;
@@ -89,9 +97,10 @@ const Gabung = (() => {
       else if (next === "menunggu") show(el("h3", "Menunggu persetujuan"), el("p", "Minta teman semeja membuka halaman menu, atau panggil kasir/waitress."), close("Lihat menu dulu"));
       else if (next === "tolak") show(el("h3", "Permintaan gabung ditolak"), el("p", "Anda tetap bisa melihat menu. Hubungi kasir bila keliru."), close("Tutup"));
       else { show(); watchRequests(); }
+      lockOrderName(next === "ok" && !opener ? s.data().name : "");
       Session.refresh();
     }, () => {}));
   }
   setInterval(follow, 1000);
-  return { uid: () => ready, ok: () => status === "ok", status: () => status };
+  return { uid: () => ready, ok: () => status === "ok", status: () => status, lockedName: () => locked };
 })();

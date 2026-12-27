@@ -323,12 +323,20 @@
      } catch (e) { /* diabaikan */ }
    }
    
+   // Batas data yang dimuat tiap perangkat (hemat kuota baca Firestore).
+   // Riwayat lama tetap bisa dilihat di menu Rekap, yang mengambil datanya sendiri per periode.
+   const LOAD = { orderDays: 2, orders: 150, payments: 100, chats: 30, feedback: 50 };
+   const sinceDays = (n) => { // awal hari (00.00 lokal) n hari lalu; 1 = kemarin
+     const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - n);
+     return firebase.firestore.Timestamp.fromDate(d);
+   };
+
    function startListeners() {
      stopListeners();
      const err = (e) => { console.error(e); toast(errMsg(e)); };
      const byOrder = (a, b) => (a.order || 0) - (b.order || 0);
    
-     S.unsubs.push(db.doc("settings/soldout").onSnapshot((s) => { S.soldout = (s.data() || {}).ids || []; if (S.page === "station") renderPage(); }, err));
+     S.unsubs.push(db.doc("settings/soldout").onSnapshot((s) => { S.soldout = (s.data() || {}).ids || []; if (S.page === "station") renderPage(); else renderMenuList(); }, err));
      S.unsubs.push(db.doc("settings/outlet").onSnapshot((s) => {
        S.settings = s.exists ? s.data() : {};
        S.loaded.settings = true;
@@ -338,7 +346,7 @@
      }, err));
    
      // Chat dari pelanggan (ringkasan percakapan, terbaru di atas)
-     if (!isKitchen()) S.unsubs.push(db.collection("chats").orderBy("lastAt", "desc").limit(100).onSnapshot((snap) => {
+     if (!isKitchen()) S.unsubs.push(db.collection("chats").orderBy("lastAt", "desc").limit(LOAD.chats).onSnapshot((snap) => {
        if (S.chatsReady) {
          snap.docChanges().forEach((c) => {
            if (c.type === "removed") return;
@@ -398,7 +406,7 @@
        refresh();
      }, err));
    
-     if (!isKitchen()) S.unsubs.push(db.collection("payments").orderBy("createdAt", "desc").limit(200).onSnapshot((snap) => {
+     if (!isKitchen()) S.unsubs.push(db.collection("payments").where("createdAt", ">=", sinceDays(LOAD.orderDays - 1)).orderBy("createdAt", "desc").limit(LOAD.payments).onSnapshot((snap) => {
        if (S.paymentsReady && ME.role !== "waitress") {
          snap.docChanges().forEach((c) => {
            const p = c.doc.data();
@@ -414,7 +422,7 @@
        refresh();
      }, err));
    
-     S.unsubs.push(db.collection("orders").orderBy("createdAt", "desc").limit(200).onSnapshot((snap) => {
+     S.unsubs.push(db.collection("orders").where("createdAt", ">=", sinceDays(LOAD.orderDays - 1)).orderBy("createdAt", "desc").limit(LOAD.orders).onSnapshot((snap) => {
        if (S.ordersReady) {
          snap.docChanges().forEach((c) => {
            if (c.type === "removed") return;
@@ -427,7 +435,7 @@
        refresh();
      }, err));
 
-     if (ME.role === "admin") S.unsubs.push(db.collection("feedback").orderBy("createdAt", "desc").limit(200).onSnapshot((snap) => {
+     if (ME.role === "admin") S.unsubs.push(db.collection("feedback").orderBy("createdAt", "desc").limit(LOAD.feedback).onSnapshot((snap) => {
        if (S.feedbackReady) {
          snap.docChanges().forEach((c) => {
            if (c.type === "added" && !S.feedback.some((x) => x.id === c.doc.id)) announce(`Ada kritik dan saran dari ${mejaOf(c.doc.data())}`);
@@ -439,8 +447,90 @@
      }, err));
    }
    
+   /* =========================================
+      PAGINASI & FILTER TANGGAL (Pesanan, Pembayaran)
+      ========================================= */
+   const PER_PAGE = { orders: 10, payments: 10, feedback: 10, menu: 15, rkRows: 20, rkTrail: 20, rkCancel: 10, rkDaily: 15 };
+   S.pages = {};
+   function pageOf(key, list) {
+     const size = PER_PAGE[key], pages = Math.max(1, Math.ceil(list.length / size));
+     const p = (S.pages[key] = Math.min(Math.max(1, S.pages[key] || 1), pages));
+     const btn = (to, label, off) => `<button class="btn ghost sm" data-act="pg" data-key="${key}" data-to="${to}" ${off ? "disabled" : ""}>${label}</button>`;
+     return {
+       items: list.slice((p - 1) * size, p * size),
+       from: (p - 1) * size,
+       nav: pages > 1 ? `<div class="pager">${btn(p - 1, "&lsaquo; Sebelumnya", p === 1)}<span>Halaman ${p} dari ${pages}</span>${btn(p + 1, "Berikutnya &rsaquo;", p === pages)}</div>` : ""
+     };
+   }
+
+   const newDateFilter = () => ({ mode: "today", date: "", rows: [], state: "", token: 0 });
+   S.df = { orders: newDateFilter(), payments: newDateFilter() };
+   const dayStart = (back = 0) => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - back); return d; };
+   const createdOf = (x) => toDate(x.createdAt) || new Date();
+   const dateValue = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+
+   // Pesanan / tagihan kemarin yang belum beres tetap tampil di "Hari ini"
+   const stillOpen = {
+     orders: (o) => ["menunggu_bayar", "verifikasi", "baru", "diproses", "siap"].includes(o.status)
+       || (o.status === "selesai" && o.payStatus !== "lunas" && ["awal", "akhir", "pilih"].includes((S.settings || {}).payMode))
+       || o.refundStatus === "perlu" || o.dueAmount > 0,
+     payments: (p) => ["menunggu_bayar", "verifikasi"].includes(p.status)
+   };
+
+   // 0 = hari ini, 1 = kemarin (sudah dimuat), null = tanggal lain (diambil dari server, hanya dilihat)
+   function liveDay(f) {
+     if (f.mode === "today") return 0;
+     if (f.mode === "yesterday") return 1;
+     if (f.date === dateValue(dayStart(0))) return 0;
+     return f.date === dateValue(dayStart(1)) ? 1 : null;
+   }
+   function datedRows(kind) {
+     const f = S.df[kind], day = liveDay(f);
+     if (day === null) return f.rows;
+     const from = dayStart(day), to = dayStart(day - 1);
+     return S[kind].filter((x) => {
+       const t = createdOf(x);
+       return (t >= from && t < to) || (f.mode === "today" && t < from && stillOpen[kind](x));
+     });
+   }
+   function dateBar(kind) {
+     const f = S.df[kind];
+     const pill = (m, label) => `<button class="pill ${f.mode === m ? "active" : ""}" data-act="df" data-kind="${kind}" data-mode="${m}">${label}</button>`;
+     return `<div class="pills date-pills">${pill("today", "Hari ini")}${pill("yesterday", "Kemarin")}${pill("custom", "Pilih tanggal")}
+       ${f.mode === "custom" ? `<input type="date" class="select" id="dfDate" data-kind="${kind}" max="${dateValue(new Date())}" value="${f.date}">` : ""}</div>
+       ${f.mode === "custom" && liveDay(f) === null && f.date && !f.state ? `<p class="muted sm">Data tanggal lama hanya untuk dilihat dan dicetak.</p>` : ""}`;
+   }
+   function dateNotice(kind) {
+     const f = S.df[kind];
+     if (f.mode !== "custom") return "";
+     if (!f.date) return "Pilih tanggal terlebih dulu.";
+     return liveDay(f) !== null ? "" : f.state === "loading" ? "Memuat data..." : f.state;
+   }
+   async function loadDate(kind) {
+     const f = S.df[kind], my = ++f.token;
+     f.rows = []; f.state = ""; S.pages[kind] = 1;
+     if (f.date && liveDay(f) === null) {
+       f.state = "loading"; renderPage();
+       try {
+         const [y, m, d] = f.date.split("-").map(Number), at = (n) => firebase.firestore.Timestamp.fromDate(new Date(y, m - 1, d + n));
+         const snap = await db.collection(kind).where("createdAt", ">=", at(0)).where("createdAt", "<", at(1)).orderBy("createdAt", "desc").limit(300).get();
+         if (my !== f.token) return;
+         f.rows = snap.docs.map((x) => ({ id: x.id, ...x.data() }));
+         f.state = "";
+       } catch (e) {
+         if (my !== f.token) return;
+         console.error(e); f.state = errMsg(e);
+       }
+     }
+     if (S.page === kind) renderPage();
+   }
+   const findRow = (kind, id) => S[kind].find((x) => x.id === id) || S.df[kind].rows.find((x) => x.id === id);
+   const olderTag = (x) => (createdOf(x) < dayStart(0) && liveDay(S.df[S.page] || newDateFilter()) === 0 ? `<span class="tag o">Kemarin</span> ` : "");
+   const pickingDate = () => document.activeElement && document.activeElement.id === "dfDate";
+
    function refresh(full) {
      updateBadge();
+     if (pickingDate()) return; // jangan tutup pemilih tanggal
      if (S.page === "settings" || S.page === "rekap") return; // Rekap mengambil datanya sendiri per periode
      if (S.page === "chat") { syncThread(); renderChatList(); return; } // jangan render ulang seluruh halaman (kolom balasan tetap terjaga)
      if (S.page === "menu" && !full && $("#menuList")) { renderMenuList(); return; }
@@ -448,6 +538,7 @@
    }
    setInterval(() => { // status sesi/jam buka berubah seiring waktu
      renderShopSwitch();
+     if (pickingDate()) return;
      if (S.page === "tables" || S.page === "dashboard" || ((S.page === "orders" || S.page === "payments") && !$("#modalRoot").classList.contains("show"))) renderPage();
    }, 30000);
    // pesanan yang menunggu tindakan kasir/admin
@@ -487,6 +578,7 @@
    
    function go(page) {
      if (!PAGES[page] || !can(page)) page = homePage();
+     if (S.page !== page) { S.pages = {}; S.df = { orders: newDateFilter(), payments: newDateFilter() }; }
      S.page = page;
      S.settingsTouched = false;
      $$(".nav-item[data-page]").forEach((b) => b.classList.toggle("active", b.dataset.page === page));
@@ -580,6 +672,7 @@
              return `<div class="mini-order"><div><b>${esc(o.code || o.id)}</b><div class="muted sm">${esc(o.mejaName || "-")} &middot; ${fmtDT(toDate(o.createdAt))}</div></div>
                <div style="text-align:right"><b>${rupiah(o.total)}</b><div><span class="st ${st.cls}">${st.label}</span></div></div></div>`;
            }).join("") : emptyBox("receipt", "Belum ada pesanan.")}
+           ${S.orders.length ? `<div class="pager"><button class="btn ghost sm" data-act="nav" data-page="orders">Lihat semua &rsaquo;</button></div>` : ""}
          </div>
          <div class="card pad">
            <div class="section-title">Menu terlaris hari ini</div>
@@ -616,7 +709,7 @@
 
    function orderPayHTML(o) {
      if (!o.payMethod) return (o.payStatus === "lunas" ? `<div class="order-pay"><span class="tag">Lunas</span> <span class="muted sm">Dibayar lewat tagihan meja</span></div>` : "") + orderBalanceHTML(o);
-     const proofs = (o.proofs || []).map((p) => `<a href="${esc(p.url)}" target="_blank" rel="noopener" title="${fmtDT(new Date(p.at))}"><img class="proof-img" src="${esc(p.url)}" alt="Bukti transfer"></a>`).join("");
+     const proofs = (o.proofs || []).map((p) => `<button type="button" class="proof-btn" title="${fmtDT(new Date(p.at))}"><img class="proof-img" src="${esc(p.url)}" alt="Bukti transfer"></button>`).join("");
      let line = "";
      if (o.status === "menunggu_bayar") {
        const left = payDeadline(o) - Date.now();
@@ -643,9 +736,9 @@
        ? `<button class="btn primary sm" data-act="pay-approve" data-id="${o.id}">Setujui &amp; cetak</button><button class="btn ghost sm" data-act="pay-reject" data-id="${o.id}">Tolak</button>`
        : o.status === "menunggu_bayar" && o.payMethod === "cash"
          ? `<button class="btn primary sm" data-act="cash-accept" data-id="${o.id}">Terima tunai &amp; cetak</button>` : "";
-     return `<article class="card order">
+     return `<article class="card order ${liveDay(S.df.orders) === null ? "readonly" : ""}">
        <div class="order-head">
-         <div><b>${esc(o.code || o.id)}</b><div class="muted sm">${whoLine(o)}</div></div>
+         <div>${olderTag(o)}<b>${esc(o.code || o.id)}</b><div class="muted sm">${whoLine(o)}</div></div>
          <span class="st ${st.cls}">${st.label}</span>
        </div>
        <ul class="order-items">${(o.items || []).map((i, n) => `<li><span>${i.qty}x ${esc(i.name)}</span><span class="oi-end">${rupiah((i.price || 0) * (i.qty || 0))}${canEdit(o) ? `
@@ -669,17 +762,19 @@
    }
    
    function pgOrders() {
-     const count = (k) => (k === "semua" ? S.orders.length : k === "refund" ? S.orders.filter((o) => o.refundStatus === "perlu").length : S.orders.filter((o) => o.status === k).length);
+     const rows = datedRows("orders");
+     const count = (k) => (k === "semua" ? rows.length : k === "refund" ? rows.filter((o) => o.refundStatus === "perlu").length : rows.filter((o) => o.status === k).length);
      const core = ["semua", "baru", "diproses", "siap", "selesai", "dibatalkan"];
      const extra = ["menunggu_bayar", "verifikasi", "gagal", "kedaluwarsa", "refund"].filter((k) => count(k) > 0 || S.filterStatus === k);
      const keys = [...core.slice(0, 2), ...extra.filter((k) => k === "menunggu_bayar" || k === "verifikasi"), ...core.slice(2), ...extra.filter((k) => k === "gagal" || k === "kedaluwarsa"), ...extra.filter((k) => k === "refund")];
      const label = (k) => (k === "semua" ? "Semua" : k === "refund" ? "Perlu refund" : STATUS[k].label);
-     const list = S.filterStatus === "semua" ? S.orders
-       : S.filterStatus === "refund" ? S.orders.filter((o) => o.refundStatus === "perlu")
-       : S.orders.filter((o) => o.status === S.filterStatus);
-     return `<div class="pills">${keys.map((k) =>
+     const list = S.filterStatus === "semua" ? rows
+       : S.filterStatus === "refund" ? rows.filter((o) => o.refundStatus === "perlu")
+       : rows.filter((o) => o.status === S.filterStatus);
+     const pg = pageOf("orders", list);
+     return dateBar("orders") + `<div class="pills">${keys.map((k) =>
        `<button class="pill ${S.filterStatus === k ? "active" : ""}" data-act="filter-status" data-key="${k}">${label(k)}<em>${count(k)}</em></button>`).join("")}</div>
-       ${list.length ? `<div class="orders">${list.map(orderCard).join("")}</div>` : `<div class="card">${emptyBox("receipt", "Tidak ada pesanan.")}</div>`}`;
+       ${list.length ? `<div class="orders">${pg.items.map(orderCard).join("")}</div>${pg.nav}` : `<div class="card">${emptyBox("receipt", dateNotice("orders") || "Tidak ada pesanan.")}</div>`}`;
    }
    
    /* =========================================
@@ -716,6 +811,7 @@
        <div class="mrow-tog">
          <label class="tog"><span class="sw"><input type="checkbox" data-act="toggle" data-field="active" data-id="${m.id}" ${m.active !== false ? "checked" : ""}><i></i></span>Aktif</label>
          <label class="tog"><span class="sw"><input type="checkbox" data-act="toggle" data-field="fav" data-id="${m.id}" ${m.fav ? "checked" : ""}><i></i></span>Favorit</label>
+         <label class="tog"><span class="sw"><input type="checkbox" data-act="soldout" data-id="${m.id}" ${(S.soldout || []).includes(m.id) ? "checked" : ""}><i></i></span>Stok habis</label>
        </div>
        <div class="mrow-act">
          <button class="icon-btn" data-act="edit-menu" data-id="${m.id}" aria-label="Edit">${ic("edit")}</button>
@@ -729,7 +825,8 @@
      if (!el) return;
      const list = menuFiltered();
      $("#menuCount").textContent = `${list.length} dari ${S.menu.length} menu`;
-     el.innerHTML = list.length ? list.map(menuRow).join("") : `<div class="card">${emptyBox("coffee", S.menu.length ? "Menu tidak ditemukan." : "Belum ada menu. Klik Tambah menu untuk memulai.")}</div>`;
+     const pg = pageOf("menu", list);
+     el.innerHTML = list.length ? pg.items.map(menuRow).join("") + pg.nav : `<div class="card">${emptyBox("coffee", S.menu.length ? "Menu tidak ditemukan." : "Belum ada menu. Klik Tambah menu untuk memulai.")}</div>`;
    }
    
    function openMenuForm(id) {
@@ -1348,7 +1445,7 @@
      if (!el) return;
      const stick = force || el.scrollHeight - el.scrollTop - el.clientHeight < 90;
      el.innerHTML = S.chatMsgs.length
-       ? S.chatMsgs.map((m) => `<div class="b ${m.from === "admin" ? "admin" : "user"}">${m.image ? `<a href="${esc(m.image)}" target="_blank" rel="noopener"><img class="b-img" src="${esc(m.image)}" alt="Gambar"></a>` : ""}${esc(m.text)}<small>${hhmm(toDate(m.createdAt))}</small></div>`).join("")
+       ? S.chatMsgs.map((m) => `<div class="b ${m.from === "admin" ? "admin" : "user"}">${m.image ? `<img class="b-img" src="${esc(m.image)}" alt="Gambar">` : ""}${esc(m.text)}<small>${hhmm(toDate(m.createdAt))}</small></div>`).join("")
        : `<div class="thread-empty">Belum ada pesan.</div>`;
      if (stick) el.scrollTop = el.scrollHeight;
    }
@@ -1601,6 +1698,27 @@
      });
    }
 
+   // Sesuaikan data dapur/bar saat jumlah diubah: porsi yang sudah dibuat tetap tercatat,
+   // hanya selisihnya yang masuk antrean lagi, dan status disusun ulang
+   function kitchenPatch(o, items, itemId, oldQty) {
+     if (!["baru", "diproses", "siap", "selesai"].includes(o.status)) return {}; // belum masuk dapur
+     const p = progress(o), st = { ...(o.st || {}) }, was = { ...(o.was || {}) };
+     if (!(itemId in was)) was[itemId] = oldQty;
+     const patch = { ...p, was, st };
+     if (["siap", "selesai"].includes(o.status)) stationsOf(o).forEach((k) => { st[k] = st[k] || (o.status === "selesai" ? "diantar" : "siap"); });
+     const next = { ...o, items }, all = stationsOf(next);
+     all.forEach((k) => {
+       const its = stationItems(next, k), full = (m) => its.every((i) => (m[i.id] || 0) >= i.qty);
+       if (full(p.served)) st[k] = "diantar";
+       else if (full(p.made)) st[k] = "siap";
+       else if (["siap", "diantar"].includes(st[k])) delete st[k];
+     });
+     if (o.status !== "baru") {
+       patch.status = all.every((k) => st[k] === "diantar") ? "selesai" : all.every((k) => ["siap", "diantar"].includes(st[k])) ? "siap" : "diproses";
+     }
+     return patch;
+   }
+
    // Ubah jumlah satu baris item (qty 0 = batalkan item). Dibaca ulang di server supaya tidak menimpa perubahan lain.
    function changeItem(id, itemId, qty, reason) {
      return db.runTransaction(async (tx) => {
@@ -1617,10 +1735,8 @@
        if (qty <= 0) items.splice(n, 1); else item.qty = qty;
        if (!items.length) fail("Ini item terakhir. Gunakan tombol Batalkan pesanan.");
        const total = items.reduce((a, i) => a + i.price * i.qty, 0);
-       const st = { ...(o.st || {}) };
-       if (diffQty > 0) delete st[stationOf(item)];
        const data = { items, total, count: items.reduce((a, i) => a + i.qty, 0), editedAt: firebase.firestore.Timestamp.now(), updatedAt: TS() };
-       if (diffQty > 0 && o.st) Object.assign(data, { st }, o.status === "siap" ? { status: "diproses" } : {});
+       Object.assign(data, kitchenPatch(o, items, item.id, item.qty - (qty > 0 ? diffQty : 0)));
        if (diffQty < 0) data.voids = [...(o.voids || []), { id: item.id, name: item.name, price: item.price, qty: -diffQty, at: Date.now(), by: ME.name, reason: reason || "" }];
        const f = o.fee || {};
        if (f.sRate || f.tRate) {
@@ -1733,7 +1849,8 @@
       ========================================= */
    function pgFeedback() {
      if (!S.feedback.length) return `<div class="card">${emptyBox("feedback", "Belum ada kritik atau saran.")}</div>`;
-     return `<div class="orders">${S.feedback.map((f) => `<article class="card order">
+     const pg = pageOf("feedback", S.feedback);
+     return `<div class="orders">${pg.items.map((f) => `<article class="card order">
          <div class="order-head">
            <div><b>${f.type === "kritik" ? "Kritik" : "Saran"}</b><div class="muted sm">${whoLine(f)}</div></div>
            ${f.read === false ? `<span class="st st-baru">Baru</span>` : ""}
@@ -1742,7 +1859,7 @@
          <div class="order-foot"><span></span><div class="actions">
            ${f.read === false ? `<button class="btn ghost sm" data-act="fb-read" data-id="${f.id}">Tandai dibaca</button>` : ""}
            <button class="icon-btn danger" data-act="del-feedback" data-id="${f.id}" aria-label="Hapus">${ic("trash")}</button></div></div>
-       </article>`).join("")}</div>`;
+       </article>`).join("")}</div>${pg.nav}`;
    }
 
    // Tagihan meja lunas -> tandai semua pesanannya lunas; kosongkan meja bila seluruh pesanan sesi itu sudah lunas
@@ -1809,9 +1926,9 @@
        ? `<button class="btn primary sm" data-act="bill-approve" data-id="${p.id}">Setujui &amp; cetak</button><button class="btn ghost sm" data-act="bill-reject" data-id="${p.id}">Tolak</button>`
        : p.status === "menunggu_bayar" && p.payMethod === "cash"
          ? `<button class="btn primary sm" data-act="bill-cash" data-id="${p.id}">Terima tunai &amp; cetak</button>` : "";
-     return `<article class="card order">
+     return `<article class="card order ${liveDay(S.df.payments) === null ? "readonly" : ""}">
        <div class="order-head">
-         <div><b>${esc(p.code || p.id)}</b><div class="muted sm">${whoLine(p)}</div></div>
+         <div>${olderTag(p)}<b>${esc(p.code || p.id)}</b><div class="muted sm">${whoLine(p)}</div></div>
          <span class="st ${st.cls}">${st.label}</span>
        </div>
        <ul class="order-items">${(p.lines || []).map((l) => `<li><span>Pesanan ${esc(l.code)}</span><span>${rupiah(l.total)}</span></li>`).join("")}</ul>
@@ -1825,12 +1942,14 @@
    
    function pgPayments() {
      const filter = S.payFilter || "aksi";
-     const todo = S.payments.filter(payNeedsAction);
-     const list = filter === "aksi" ? todo : S.payments;
-     return unpaidSection() + `<div class="pills">
+     const rows = datedRows("payments");
+     const todo = rows.filter(payNeedsAction);
+     const list = filter === "aksi" ? todo : rows;
+     const pg = pageOf("payments", list);
+     return unpaidSection() + dateBar("payments") + `<div class="pills">
          <button class="pill ${filter === "aksi" ? "active" : ""}" data-act="pay-filter" data-key="aksi">Perlu tindakan<em>${todo.length}</em></button>
-         <button class="pill ${filter === "semua" ? "active" : ""}" data-act="pay-filter" data-key="semua">Semua<em>${S.payments.length}</em></button></div>
-       ${list.length ? `<div class="orders">${list.map(paymentCard).join("")}</div>` : `<div class="card">${emptyBox("receipt", filter === "aksi" ? "Tidak ada pembayaran yang menunggu." : "Belum ada pembayaran tagihan.")}</div>`}`;
+         <button class="pill ${filter === "semua" ? "active" : ""}" data-act="pay-filter" data-key="semua">Semua<em>${rows.length}</em></button></div>
+       ${list.length ? `<div class="orders">${pg.items.map(paymentCard).join("")}</div>${pg.nav}` : `<div class="card">${emptyBox("receipt", dateNotice("payments") || (filter === "aksi" ? "Tidak ada pembayaran yang menunggu." : "Belum ada pembayaran tagihan."))}</div>`}`;
    }
    
    // Pesanan menunggu bayar yang melewati batas waktu -> kedaluwarsa (berjalan selama panel admin terbuka)
@@ -1880,7 +1999,19 @@
          break;
        case "seed": seedDummy(); break;
    
-       case "filter-status": S.filterStatus = el.dataset.key; renderPage(); break;
+       case "filter-status": S.filterStatus = el.dataset.key; S.pages.orders = 1; renderPage(); break;
+       case "df": {
+         const f = S.df[el.dataset.kind];
+         f.mode = el.dataset.mode;
+         loadDate(el.dataset.kind);
+         renderPage();
+         break;
+       }
+       case "pg":
+         S.pages[el.dataset.key] = Number(el.dataset.to);
+         if (el.dataset.key === "menu") renderMenuList(); else renderPage();
+         if (["orders", "payments", "feedback"].includes(el.dataset.key)) window.scrollTo(0, 0);
+         break;
        case "status":
          try {
            const o = S.orders.find((x) => x.id === id);
@@ -1920,7 +2051,7 @@
          }
          break;
        }
-       case "pay-filter": S.payFilter = el.dataset.key; renderPage(); break;
+       case "pay-filter": S.payFilter = el.dataset.key; S.pages.payments = 1; renderPage(); break;
        case "del-payment":
          if (await confirmBox({ title: "Hapus pembayaran", text: "Catatan pembayaran ini akan dihapus permanen.", ok: "Hapus", danger: true })) {
            try { await db.collection("payments").doc(id).delete(); toast("Pembayaran dihapus."); } catch (ex) { toast(errMsg(ex)); }
@@ -1930,8 +2061,8 @@
        case "cancel-order": openCancelForm(id); break;
        case "edit-item": openItemForm(id, Number(el.dataset.n), "edit"); break;
        case "void-item": openItemForm(id, Number(el.dataset.n), "void"); break;
-       case "print-payment": { const p = S.payments.find((x) => x.id === id); if (p) printHtml(receiptHtml(billAsOrder(p))); break; }
-         case "print-order": { const o = S.orders.find((x) => x.id === id); if (o) printHtml(receiptHtml(o)); break; }
+       case "print-payment": { const p = findRow("payments", id); if (p) printHtml(receiptHtml(billAsOrder(p))); break; }
+         case "print-order": { const o = findRow("orders", id); if (o) printHtml(receiptHtml(o)); break; }
        case "due-paid": {
          const o = S.orders.find((x) => x.id === id);
          if (o && await confirmBox({ title: "Kurang bayar diterima", text: `Tandai ${rupiah(o.dueAmount)} sudah diterima dari ${o.mejaName || "pelanggan"}?`, ok: "Sudah diterima" })) {
@@ -2052,11 +2183,17 @@
        try { await db.collection("menu").doc(el.dataset.id).update({ [el.dataset.field]: el.checked, updatedAt: TS() }); }
        catch (ex) { el.checked = !el.checked; toast(errMsg(ex)); }
      }
-     if (el.id === "menuCatSel") { S.menuCat = el.value; renderMenuList(); }
+     if (el.matches('[data-act="soldout"]')) {
+       const F = firebase.firestore.FieldValue;
+       try { await db.doc("settings/soldout").set({ ids: el.checked ? F.arrayUnion(el.dataset.id) : F.arrayRemove(el.dataset.id) }, { merge: true }); }
+       catch (ex) { el.checked = !el.checked; toast(errMsg(ex)); }
+     }
+     if (el.id === "menuCatSel") { S.menuCat = el.value; S.pages.menu = 1; renderMenuList(); }
+     if (el.id === "dfDate") { S.df[el.dataset.kind].date = el.value; el.blur(); loadDate(el.dataset.kind); }
    });
    
    document.addEventListener("input", (e) => {
-     if (e.target.id === "menuSearch") { S.menuQ = e.target.value; renderMenuList(); }
+     if (e.target.id === "menuSearch") { S.menuQ = e.target.value; S.pages.menu = 1; renderMenuList(); }
      if (e.target.closest("#setForm")) S.settingsTouched = true;
    });
    

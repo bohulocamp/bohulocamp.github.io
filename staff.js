@@ -71,35 +71,119 @@ const stationsOf = (o) => [...new Set((o.items || []).map(stationOf))];
 const stationItems = (o, k) => (o.items || []).filter((i) => stationOf(i) === k);
 const LABEL = { dapur: "Makanan", bar: "Minuman" };
 const oldest = () => [...S.orders].reverse();
-const ticket = (o, k, btn) => `<article class="card order"><div class="order-head"><div><b>${esc(o.mejaName)}</b><div class="muted sm">${esc(o.code)} · ${Math.max(0, Math.round((Date.now() - (toDate(o.createdAt) || new Date())) / 60000))} menit</div></div><span class="st">${LABEL[k]}</span></div>
-  <ul class="order-items">${stationItems(o, k).map((i) => `<li><span>${i.qty}x ${esc(i.name)}</span></li>`).join("")}</ul>
-  ${o.note ? `<div class="order-note">Catatan: ${esc(o.note)}</div>` : ""}<div class="order-foot"><span></span><div class="actions">${btn}</div></div></article>`;
 const stBtn = (o, k, to, label) => `<button class="btn primary sm" data-st="${to}" data-k="${k}" data-id="${o.id}">${label}</button>`;
 const grid = (h, empty) => (h ? `<div style="display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(260px,1fr))">${h}</div>` : `<p class="muted">${empty}</p>`);
 
+/* ---------- Kemajuan per menu ----------
+   started = porsi yang sudah mulai dibuat, made = sudah siap, served = sudah diantar (per id menu).
+   was     = jumlah sebelum diubah (hanya untuk label "Diubah"). */
+const num = (m, id) => Number(m[id]) || 0;
+const qtyOf = (o, id) => (o.items || []).reduce((a, i) => a + (String(i.id) === String(id) ? i.qty : 0), 0);
+
+// Salinan kemajuan; yang belum tercatat (pesanan lama / status diubah admin) disimpulkan dari status
+function progress(o) {
+  const p = { started: { ...(o.started || {}) }, made: { ...(o.made || {}) }, served: { ...(o.served || {}) } };
+  (o.items || []).forEach((i) => {
+    const st = (o.st || {})[stationOf(i)];
+    const served = st === "diantar" || o.status === "selesai";
+    const made = served || st === "siap" || o.status === "siap";
+    [["served", served], ["made", made], ["started", made || st === "masak"]].forEach(([key, on]) => {
+      if (on && !(i.id in p[key])) p[key][i.id] = i.qty;
+    });
+  });
+  return p;
+}
+
+// Baris pekerjaan yang masih harus dibuat di stasiun k
+function todoLines(o, k) {
+  const p = progress(o), cooking = (o.st || {})[k] === "masak";
+  return stationItems(o, k).map((i) => {
+    const made = num(p.made, i.id), rest = i.qty - made;
+    if (rest <= 0) return null;
+    const extra = i.qty - num(p.started, i.id), was = Number((o.was || {})[i.id]) || 0;
+    let name = i.name, info = "", tag = "";
+    if (made > 0) { tag = "TAMBAHAN "; info = `total ${i.qty}`; }
+    else if (cooking && extra > 0) info = `tambahan +${extra}`;
+    else if (!cooking && was && was !== i.qty) info = `diubah: ${was} → ${i.qty}`;
+    return { id: i.id, qty: rest, name, info, tag };
+  }).filter(Boolean);
+}
+
+// Porsi sudah siap tetapi belum diantar
+function readyLines(o, k) {
+  const p = progress(o);
+  return stationItems(o, k).map((i) => ({ id: i.id, name: i.name, qty: Math.min(i.qty, num(p.made, i.id)) - num(p.served, i.id), info: "", tag: "" })).filter((l) => l.qty > 0);
+}
+
+// Porsi yang sudah mulai/selesai dibuat tetapi kemudian dikurangi: harus diketahui dapur/bar
+function cancelLines(o, k) {
+  if (o.status === "dibatalkan") return [];
+  return Object.keys(o.started || {}).map((id) => {
+    const n = num(o.started, id) - Math.max(qtyOf(o, id), num(o.served || {}, id)); // yang sudah diantar tidak perlu dibatalkan
+    if (n <= 0 || stationOf({ id }) !== k) return null;
+    const src = [...(o.items || []), ...(o.voids || [])].find((i) => String(i.id) === id);
+    return { id, qty: n, name: src ? src.name : "Menu", left: qtyOf(o, id) };
+  }).filter(Boolean);
+}
+
+const ticket = (o, k, lines, btn) => `<article class="card order"><div class="order-head"><div><b>${esc(o.mejaName)}</b><div class="muted sm">${esc(o.code)} · ${Math.max(0, Math.round((Date.now() - (toDate(o.createdAt) || new Date())) / 60000))} menit</div></div><span class="st">${LABEL[k]}</span></div>
+  <ul class="order-items">${lines.map((l) => `<li><span>${l.tag ? `<b>${l.tag}</b>` : ""}${l.qty}x ${esc(l.name)}${l.info ? ` <b>(${l.info})</b>` : ""}</span></li>`).join("")}</ul>
+  ${o.note ? `<div class="order-note">Catatan: ${esc(o.note)}</div>` : ""}<div class="order-foot"><span></span><div class="actions">${btn}</div></div></article>`;
+const cancelCard = (o, k, lines) => `<article class="card order" style="border:2px solid #c0392b"><div class="order-head"><div><b>${esc(o.mejaName)}</b><div class="muted sm">${esc(o.code)}</div></div><span class="st" style="background:#c0392b;color:#fff">BATAL</span></div>
+  <ul class="order-items">${lines.map((l) => `<li><span><b>BATAL ${l.qty}x</b> ${esc(l.name)} (sisa ${l.left})</span></li>`).join("")}</ul>
+  <div class="order-foot"><span></span><div class="actions">${stBtn(o, k, "mengerti", "Mengerti")}</div></div></article>`;
+
 function pgStation() {
   const k = ME.role;
-  const list = oldest().filter((o) => ["baru", "diproses"].includes(o.status) && stationItems(o, k).length && !["siap", "diantar"].includes((o.st || {})[k]));
+  const cancels = oldest().map((o) => [o, cancelLines(o, k)]).filter(([, l]) => l.length);
+  const list = oldest().filter((o) => ["baru", "diproses"].includes(o.status) && !["siap", "diantar"].includes((o.st || {})[k]) && todoLines(o, k).length);
   const sold = S.soldout || [];
   return `<p><button class="btn ghost sm" data-auto="1">Cetak otomatis: ${autoOn() ? "Aktif" : "Mati"}</button></p>`
-    + grid(list.map((o) => ticket(o, k, (o.st || {})[k] === "masak" ? stBtn(o, k, "siap", "Siap") : (stBtn(o, k, "masak", k === "bar" ? "Mulai buat" : "Mulai masak")) + `<button class="btn ghost sm" data-print="${o.id}">Cetak ulang</button>`)).join(""), "Tidak ada antrean.")
+    + grid(cancels.map(([o, l]) => cancelCard(o, k, l)).join("") + list.map((o) => ticket(o, k, todoLines(o, k), (o.st || {})[k] === "masak" ? stBtn(o, k, "siap", "Siap") : (stBtn(o, k, "masak", k === "bar" ? "Mulai buat" : "Mulai masak")) + `<button class="btn ghost sm" data-print="${o.id}">Cetak ulang</button>`)).join(""), "Tidak ada antrean.")
     + `<div class="card" style="padding:16px;margin-top:16px"><b>Stok menu</b>${S.menu.filter((m) => m.active !== false && stationOf(m) === k).map((m) => `<p style="display:flex;justify-content:space-between;margin:8px 0"><span>${esc(m.name)}</span><button class="btn ghost sm" data-sold="${esc(m.id)}">${sold.includes(m.id) ? "Habis (ketuk: tersedia)" : "Tandai habis"}</button></p>`).join("")}</div>`;
 }
 
 function pgAntar() {
   return grid(oldest().filter((o) => ["diproses", "siap"].includes(o.status)).flatMap((o) => stationsOf(o)
-    .filter((k) => (o.st || {})[k] !== "diantar" && (o.status === "siap" || (o.st || {})[k] === "siap"))
-    .map((k) => ticket(o, k, stBtn(o, k, "diantar", "Sudah diantar")))).join(""), "Belum ada yang siap diantar.");
+    .filter((k) => (o.st || {})[k] !== "diantar" && readyLines(o, k).length)
+    .map((k) => ticket(o, k, readyLines(o, k), stBtn(o, k, "diantar", "Sudah diantar")))).join(""), "Belum ada yang siap diantar.");
 }
+
+// semua nama petugas yang ikut mengerjakan disimpan, dipisah koma ("Audan, Budi")
+const addName = (list, name) => [...new Set([...String(list || "").split(", ").filter(Boolean), name])].join(", ");
 
 async function setStation(id, k, to) {
   const ref = db.collection("orders").doc(id);
   await db.runTransaction(async (tx) => {
     const o = (await tx.get(ref)).data();
-    if (!o || !["baru", "diproses", "siap"].includes(o.status)) throw new Error("Pesanan sudah berubah.");
-    const st = { ...(o.st || {}), [k]: to }, all = stationsOf(o);
-    const status = all.every((x) => st[x] === "diantar") ? "selesai" : all.every((x) => ["siap", "diantar"].includes(st[x])) ? "siap" : o.status === "siap" ? "siap" : "diproses";
-    tx.update(ref, { st, status, crew: { ...(o.crew || {}), [ME.role]: ME.name }, updatedAt: TS() });
+    if (!o || !(["baru", "diproses", "siap"].includes(o.status) || (to === "mengerti" && o.status === "selesai"))) throw new Error("Pesanan sudah berubah.");
+    const p = progress(o), was = { ...(o.was || {}) };
+    const data = { updatedAt: TS() };
+    if (to === "mengerti") {
+      cancelLines(o, k).forEach((l) => ["started", "made", "served"].forEach((key) => {
+        if (!(l.id in p[key])) return;
+        p[key][l.id] = Math.min(p[key][l.id], l.left);
+        if (!p[key][l.id]) delete p[key][l.id];
+      }));
+      tx.update(ref, { ...data, ...p });
+      return;
+    }
+    // diantar saat stasiun masih membuat tambahan: hanya catat porsi siap yang sudah diantar
+    const partial = to === "diantar" && o.status !== "siap" && (o.st || {})[k] !== "siap";
+    stationItems(o, k).forEach((i) => {
+      if (partial) { p.served[i.id] = num(p.made, i.id); return; }
+      p.started[i.id] = i.qty;
+      if (to !== "masak") p.made[i.id] = i.qty;
+      if (to === "diantar") p.served[i.id] = i.qty;
+      delete was[i.id];
+    });
+    Object.assign(data, p, { was, crew: { ...(o.crew || {}), [ME.role]: addName((o.crew || {})[ME.role], ME.name) } });
+    if (!partial) {
+      const st = { ...(o.st || {}), [k]: to }, all = stationsOf(o);
+      data.st = st;
+      data.status = all.every((x) => st[x] === "diantar") ? "selesai" : all.every((x) => ["siap", "diantar"].includes(st[x])) ? "siap" : o.status === "siap" ? "siap" : "diproses";
+    }
+    tx.update(ref, data);
   });
   const o = S.orders.find((x) => x.id === id);
   if (o && to === "masak") extendSessionFor(o);
@@ -213,8 +297,7 @@ const autoOn = () => { try { return localStorage.getItem("sk_autoprint") !== "of
 function printTicket(o, items, title) {
   const w = Number((S.settings || {})[ME.role + "Width"]) || 58;
   const fs = w === 105 ? 24 : w === 80 ? 17 : 13;
-  const h = w === 105 ? 148 : Math.max(70, (45 + items.length * 10 + (o.note ? 20 : 0)) * fs / 13);
-  printHtml(`<!doctype html><html lang="id"><head><meta charset="utf-8"><style>@page{size:${w}mm ${h}mm;margin:0}*{margin:0;padding:0;box-sizing:border-box}body{width:${w}mm;padding:${w === 105 ? 6 : 3}mm;font:${fs}px/1.4 'Courier New',monospace}h1{font-size:1.3em;line-height:1.25}p{border-top:1px dashed #000;margin-top:2mm;padding-top:2mm}</style></head><body>
+  printHtml(`<!doctype html><html lang="id"><head><meta charset="utf-8"><style>@page{size:${w}mm auto;margin:0}*{margin:0;padding:0;box-sizing:border-box}body{width:${w}mm;padding:${w === 105 ? 6 : 3}mm;font:${fs}px/1.4 'Courier New',monospace}h1{font-size:1.3em;line-height:1.25}p{border-top:1px dashed #000;margin-top:2mm;padding-top:2mm}</style></head><body>
     <h1>${ME.role.toUpperCase()} - ${title}</h1><h1>${esc(o.mejaName)}</h1><div>${esc(o.code)} · ${new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })}</div>
     <p>${items.map((i) => `<b>${i.qty}x ${esc(i.name)}</b>`).join("<br>")}</p>${o.note ? `<p>Catatan: ${esc(o.note)}</p>` : ""}<p>Petugas: ${esc(ME.name)}</p></body></html>`);
 }
@@ -233,8 +316,11 @@ function autoPrint() {
       if (r && !r.batal) { jobs.push([o, r.items, "BATAL"]); r = { ...r, batal: true }; }
     } else if (live && (r ? r.sig !== sig : items.length)) {
       const age = Date.now() - (toDate(o.updatedAt || o.createdAt) || new Date());
-      if (r) jobs.push(items.length ? [o, items, "PERUBAHAN"] : [o, r.items, "BATAL"]);
-      else if (age < 15 * 60000 && o.status !== "siap" && !["siap", "diantar"].includes((o.st || {})[ME.role])) jobs.push([o, items, "PESANAN"]);
+      if (r) { // sudah pernah dicetak: cetak selisihnya saja
+        const plus = items.map((i) => ({ name: `${i.name} (total ${i.qty})`, qty: i.qty - qtyOf(r, i.id) })).filter((i) => i.qty > 0);
+        const minus = r.items.map((i) => ({ name: `${i.name} (sisa ${qtyOf(o, i.id)})`, qty: i.qty - qtyOf(o, i.id) })).filter((i) => i.qty > 0);
+        jobs.push([o, plus, "TAMBAHAN"], [o, minus, "BATAL"]);
+      } else if (age < 15 * 60000 && o.status !== "siap" && !["siap", "diantar"].includes((o.st || {})[ME.role])) jobs.push([o, todoLines(o, ME.role), "PESANAN"]);
       r = { sig, items };
     }
     if (r) next[o.id] = r;
@@ -249,7 +335,7 @@ document.addEventListener("click", (e) => {
   if (!b) return;
   if (b.dataset.auto) { try { localStorage.setItem("sk_autoprint", autoOn() ? "off" : "on"); } catch (x) { /* diabaikan */ } renderPage(); return; }
   const o = S.orders.find((x) => x.id === b.dataset.print);
-  if (o) printTicket(o, stationItems(o, ME.role), "CETAK ULANG");
+  if (o) printTicket(o, todoLines(o, ME.role), "CETAK ULANG");
 });
 
 /* ---------- Setujui / Terima tunai lalu cetak struk lunas ---------- */

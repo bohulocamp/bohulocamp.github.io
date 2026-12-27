@@ -27,9 +27,15 @@ service cloud.firestore {
     function isStaff() { return isRole('kasir') || isRole('waitress'); }
     function isKitchen() { return isRole('dapur') || isRole('bar'); }
     function kitchenOrder() {
-      return isKitchen() && changed().hasOnly(['st','crew','status','updatedAt'])
+      return isKitchen() && changed().hasOnly(['st','crew','status','updatedAt','started','made','served','was'])
         && resource.data.status in ['baru','diproses','siap']
-        && request.resource.data.status in ['diproses','siap'];
+        && (request.resource.data.status == resource.data.status
+          || request.resource.data.status in ['diproses','siap']);
+    }
+    // tombol "Mengerti" (porsi dibatalkan) pada pesanan yang sudah selesai: hanya catatan porsi
+    function kitchenAck() {
+      return isKitchen() && resource.data.status == 'selesai'
+        && changed().hasOnly(['started','made','served','updatedAt']);
     }
     function soldIds() {
       return exists(/databases/$(database)/documents/settings/soldout)
@@ -42,8 +48,10 @@ service cloud.firestore {
       let o = resource.data.status;
       let n = request.resource.data.status;
       return isRole('waitress')
-        && changed().hasOnly(['status','items','total','count','fee','st','crew','voids','editedAt','updatedAt','cancelledAt','cancelReason','cancelledBy','dueAmount','paidAmount','refundAmount','refundStatus','refundNote'])
-        && (n == o || n == 'dibatalkan' || (o in ['baru','diproses','siap'] && n in ['diproses','siap','selesai']));
+        && changed().hasOnly(['status','items','total','count','fee','st','crew','voids','started','made','served','was','editedAt','updatedAt','cancelledAt','cancelReason','cancelledBy','dueAmount','paidAmount','refundAmount','refundStatus','refundNote'])
+        && (n == o || n == 'dibatalkan' || (o in ['baru','diproses','siap'] && n in ['diproses','siap','selesai'])
+          // pesanan selesai tapi belum dibayar lalu ditambah: kembali ke antrean dapur
+          || (o == 'selesai' && n in ['diproses','siap'] && resource.data.get('payStatus', '') != 'lunas'));
     }
     function waitressBill() {
       return isRole('waitress')
@@ -401,7 +409,7 @@ service cloud.firestore {
                     && openNow(outletCfg());
       allow get: if true;
       allow list: if isAdmin() || isStaff() || isKitchen();
-      allow update: if isAdmin() || isRole('kasir') || waitressOrder() || kitchenOrder() || proofUpdate() || switchPay() || orderMove();
+      allow update: if isAdmin() || isRole('kasir') || waitressOrder() || kitchenOrder() || kitchenAck() || proofUpdate() || switchPay() || orderMove();
       allow delete: if isAdmin();
     }
 

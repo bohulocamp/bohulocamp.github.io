@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=20261223b">
+  <link rel="stylesheet" href="style.css?v=20261227h">
 </head>
 <body>
   <div class="app" id="app">
@@ -24,9 +24,6 @@
         <i class="bell-dot" id="bellDot" hidden></i>
       </button>
     </header>
-
-    <!-- Status: kedai tutup / sesi berakhir / bukan dari QR -->
-    <div class="state-bar" id="stateBar" hidden></div>
 
     <!-- Pengingat pembayaran yang belum selesai -->
     <div class="pay-bar" id="payBar" hidden></div>
@@ -133,6 +130,9 @@
     </form>
   </aside>
 
+  <!-- Status: belum scan QR / kedai tutup / sesi berakhir. Menempel tepat di atas navigasi bawah -->
+  <div class="state-bar" id="stateBar" role="status" hidden></div>
+
   <!-- Navigasi bawah -->
   <nav class="bottom-nav" id="bottomNav" aria-label="Navigasi">
     <div class="bn-inner">
@@ -174,11 +174,12 @@
   <script src="firebase-config.js?v=20261224c"></script>
   <script src="data.js?v=20261223a"></script>
   <script src="session.js?v=20261224c"></script>
-  <script src="join.js?v=20261223b"></script>
-  <script src="app.js?v=20261223a"></script>
-  <script src="live.js?v=20261223a"></script>
+  <script src="join.js?v=20261227d"></script>
+  <script src="app.js?v=20261227h"></script>
+  <script src="live.js?v=20261227f"></script>
   <script src="pay.js?v=20261223a"></script>
   <script src="bill.js?v=20261223j"></script>
   <script src="trx.js?v=20261223o"></script>
+  <script src="zoom.js?v=20261227f"></script>
 </body>
 </html>
