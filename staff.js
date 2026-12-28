@@ -343,7 +343,7 @@ const printWait = new Map(); // id -> { bill, until }
 const PAY_ACTS = ["pay-approve", "cash-accept", "bill-approve", "bill-cash"];
 document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-act]");
-  if (b && PAY_ACTS.includes(b.dataset.act)) printWait.set(b.dataset.id, { bill: b.dataset.act.startsWith("bill"), until: Date.now() + 120000 });
+  if (b && ME.role !== "waitress" && PAY_ACTS.includes(b.dataset.act)) printWait.set(b.dataset.id, { bill: b.dataset.act.startsWith("bill"), until: Date.now() + 120000 });
 }, true);
 // cetak hanya setelah status benar-benar lunas (dialog uang tunai yang dibatalkan tidak mencetak apa pun)
 setInterval(() => {

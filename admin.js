@@ -733,7 +733,7 @@
      const next = NEXT[o.status];
      const canCancel = ["baru", "diproses", "siap", "menunggu_bayar", "verifikasi"].includes(o.status);
      const payActs = o.status === "verifikasi"
-       ? `<button class="btn primary sm" data-act="pay-approve" data-id="${o.id}">Setujui &amp; cetak</button><button class="btn ghost sm" data-act="pay-reject" data-id="${o.id}">Tolak</button>`
+       ? `<button class="btn primary sm" data-act="pay-approve" data-id="${o.id}">${ME.role === "waitress" ? "Setujui" : "Setujui &amp; cetak"}</button><button class="btn ghost sm" data-act="pay-reject" data-id="${o.id}">Tolak</button>`
        : o.status === "menunggu_bayar" && o.payMethod === "cash"
          ? `<button class="btn primary sm" data-act="cash-accept" data-id="${o.id}">Terima tunai &amp; cetak</button>` : "";
      return `<article class="card order ${liveDay(S.df.orders) === null ? "readonly" : ""}">
