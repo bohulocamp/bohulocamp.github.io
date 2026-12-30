@@ -754,7 +754,7 @@
            ${payActs}
            ${next ? `<button class="btn primary sm" data-act="status" data-id="${o.id}" data-to="${next[0]}">${next[1]}</button>` : ""}
            ${canCancel ? `<button class="btn ghost sm" data-act="cancel-order" data-id="${o.id}">Batalkan</button>` : ""}
-           ${ME.role === "waitress" ? "" : `<button class="btn ghost sm" data-act="print-order" data-id="${o.id}">${ic("printer")} Cetak struk</button>`}
+           <button class="btn ghost sm" data-act="print-order" data-id="${o.id}">${ic("printer")} Cetak struk</button>
            <button class="icon-btn danger" data-act="del-order" data-id="${o.id}" aria-label="Hapus">${ic("trash")}</button>
          </div>
        </div>
@@ -1349,6 +1349,7 @@
              ${field("Biaya layanan (%)", `<input name="serviceRate" type="number" min="0" max="30" step="0.5" value="${s.serviceRate ?? 0}">`)}
              ${field("Pajak (%)", `<input name="taxRate" type="number" min="0" max="30" step="0.5" value="${s.taxRate ?? 0}">`)}
            </div>
+           <label class="tog"><span class="sw"><input type="checkbox" name="showFeeAmount" ${s.showFeeAmount === true ? "checked" : ""}><i></i></span>Tampilkan nominal pajak &amp; service charge di keranjang pelanggan</label>
          </div>
          ${imageField("Gambar hero (header aplikasi)", "Disarankan gambar landscape. Maksimal 8 MB.", "hero")}
          <div class="section-sep">
@@ -1817,7 +1818,7 @@
      return `<!doctype html><html lang="id"><head><meta charset="utf-8"><title>Struk ${esc(o.code || "")}</title><style>
    @page{size:${w}mm auto;margin:0}
    *{box-sizing:border-box;margin:0;padding:0}
-   body{width:${w}mm;padding:3mm ${w === 58 ? 2 : 4}mm 8mm;font:${w === 58 ? 11 : 12.5}px/1.4 'Courier New',monospace;color:#000}
+   body{width:${w}mm;padding:3mm ${w === 58 ? 2 : 4}mm 8mm;font:${w === 58 ? 11 : 12.5}px/1.4 Arial,sans-serif;color:#000}
    .c{text-align:center}.b{font-weight:700}.big{font-size:1.3em;font-weight:700}
    hr{border:0;border-top:1px dashed #000;margin:2mm 0}
    .row{display:flex;justify-content:space-between;gap:2mm}.row span:last-child{text-align:right;white-space:nowrap}
@@ -1834,8 +1835,8 @@
    ${o.note ? `<hr><div>Catatan: ${esc(o.note)}</div>` : ""}
    <hr>
    ${row("TOTAL", rupiah(o.total), "big")}
-   ${f.service ? row(`Termasuk layanan ${Number(f.sRate) || 0}%`, rupiah(f.service)) : ""}
-   ${f.tax ? row(`Termasuk pajak ${Number(f.tRate) || 0}%`, rupiah(f.tax)) : ""}
+   ${f.tax ? row("Termasuk Pajak", rupiah(f.tax)) : ""}
+   ${f.service ? row("Termasuk Service Charge", rupiah(f.service)) : ""}
    ${row("Status", pay + (method ? " (" + method + ")" : ""))}
    ${o.cashGiven ? row("Tunai", rupiah(o.cashGiven)) + row("Kembali", rupiah(o.change || 0)) : ""}
    ${o.dueAmount > 0 ? row("KURANG BAYAR", rupiah(o.dueAmount), "b") : ""}
@@ -1965,21 +1966,24 @@
      } catch (e) { console.warn("Sesi tidak diperpanjang:", e.message); }
    }
    const expiring = new Set();
+   // transaksi membaca data terbaru di server (gagal saat offline), jadi bukti yang baru dikirim tidak tertimpa
+   function expireIfStillWaiting(coll, id) {
+     const key = coll + "/" + id;
+     if (expiring.has(key)) return;
+     expiring.add(key);
+     const ref = db.collection(coll).doc(id);
+     db.runTransaction(async (tx) => {
+       const x = (await tx.get(ref)).data();
+       if (!x || x.status !== "menunggu_bayar" || Date.now() < payDeadline(x) + 3000) return;
+       tx.update(ref, { status: "kedaluwarsa", payStatus: "kedaluwarsa", updatedAt: TS() });
+     }).catch(() => {}).finally(() => expiring.delete(key));
+   }
    function sweepExpired() {
      if (ME.role !== "admin" && ME.role !== "kasir") return;
-     if (!S.ordersReady) return;
-     S.orders.forEach((o) => {
-       if (o.status !== "menunggu_bayar" || expiring.has(o.id)) return;
-       if (Date.now() < payDeadline(o) + 3000) return;
-       expiring.add(o.id);
-       db.collection("orders").doc(o.id).update({ status: "kedaluwarsa", payStatus: "kedaluwarsa", updatedAt: TS() }).catch(() => expiring.delete(o.id));
-     });
-     S.payments.forEach((p) => {
-       if (p.status !== "menunggu_bayar" || expiring.has("p" + p.id)) return;
-       if (Date.now() < payDeadline(p) + 3000) return;
-       expiring.add("p" + p.id);
-       db.collection("payments").doc(p.id).update({ status: "kedaluwarsa", payStatus: "kedaluwarsa", updatedAt: TS() }).catch(() => expiring.delete("p" + p.id));
-     });
+     if (!S.ordersReady || navigator.onLine === false) return;
+     [["orders", S.orders], ["payments", S.payments]].forEach(([coll, list]) => list.forEach((x) => {
+       if (x.status === "menunggu_bayar" && Date.now() >= payDeadline(x) + 3000) expireIfStillWaiting(coll, x.id);
+     }));
    }
    setInterval(sweepExpired, 15000);
    
@@ -2064,7 +2068,7 @@
        case "edit-item": openItemForm(id, Number(el.dataset.n), "edit"); break;
        case "void-item": openItemForm(id, Number(el.dataset.n), "void"); break;
        case "print-payment": { const p = findRow("payments", id); if (p) printHtml(receiptHtml(billAsOrder(p))); break; }
-         case "print-order": { const o = findRow("orders", id); if (o) printHtml(receiptHtml(o)); break; }
+         case "print-order": { const o = findRow("orders", id); if (o) printHtml(ME.role === "waitress" ? waitressSlips(o) : receiptHtml(o)); break; }
        case "due-paid": {
          const o = S.orders.find((x) => x.id === id);
          if (o && await confirmBox({ title: "Kurang bayar diterima", text: `Tandai ${rupiah(o.dueAmount)} sudah diterima dari ${o.mejaName || "pelanggan"}?`, ok: "Sudah diterima" })) {
@@ -2239,6 +2243,7 @@
        schedule, tzOffset: Number(fd.get("tzOffset")), sessionMinutes, serviceRate, taxRate,
        payMode, payTransfer, payCash, bankName, accNo, accName, qrisUrl: S.ups.qris.url,
        requireName: fd.get("requireName") === "on",
+       showFeeAmount: fd.get("showFeeAmount") === "on",
        receiptWidth: Number(fd.get("receiptWidth")) || 58, dapurWidth: Number(fd.get("dapurWidth")) || 58, barWidth: Number(fd.get("barWidth")) || 58,
        jamBuka: open0 ? `${mm(open0.from).replace(":", ".")} - ${mm(open0.to).replace(":", ".")}` : "Tutup",
        heroImg: S.ups.hero.url, logo: S.ups.logo.url,
