@@ -1801,6 +1801,8 @@
    /* ---------- Struk pesanan (printer thermal 58/80 mm atau printer biasa) ---------- */
    // nama petugas di struk
    function staffRows_(o) {
+     // struk yang dicetak waitress: cukup nama waitress yang mencetak
+     if (ME.role === "waitress") return [["Waitress", ME.name]];
      const c = o.crew || {};
      const kasir = o.paidBy || (ME.role === "kasir" || ME.role === "admin" ? ME.name : "");
      // struk yang dicetak admin memuat semua petugas; selain admin hanya kasir
