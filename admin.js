@@ -691,9 +691,9 @@
      const warn = calc !== (o.total || 0)
        ? `<div class="order-warn">${ic("info")}Total (${rupiah(o.total)}) tidak sama dengan jumlah harga item (${rupiah(calc)}). Periksa sebelum memproses.</div>` : "";
      const parts = [];
-     if (f.service) parts.push(`Layanan ${Number(f.sRate) || 0}%: ${rupiah(f.service)}`);
+     if (f.service) parts.push(`Service Charge: ${rupiah(f.service)}`);
      if (f.tax) parts.push(`Pajak ${Number(f.tRate) || 0}%: ${rupiah(f.tax)}`);
-     const fee = parts.length ? `<div class="order-fee">Sudah termasuk &middot; ${parts.join(" &middot; ")} &middot; sebelum layanan &amp; pajak: ${rupiah(f.base)}</div>` : "";
+     const fee = parts.length ? `<div class="order-fee">Sudah termasuk &middot; ${parts.join(" &middot; ")} &middot; sebelum Service Charge &amp; pajak: ${rupiah(f.base)}</div>` : "";
      return fee + warn;
    }
    

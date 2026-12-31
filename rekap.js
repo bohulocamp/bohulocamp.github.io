@@ -246,7 +246,7 @@
           <table class="rk-table"><thead><tr><th>Metode</th><th class="r">Pesanan</th><th class="r">Pendapatan</th></tr></thead><tbody>
           ${d.methods.map((x) => `<tr><td>${esc(x.name)}</td><td class="r">${num(x.orders)}</td><td class="r">${rupiah(x.revenue)}</td></tr>`).join("")}
           </tbody></table>
-          ${d.service || d.tax ? `<p class="muted sm rk-note">Sudah termasuk${d.service ? ` layanan ${rupiah(d.service)}` : ""}${d.service && d.tax ? " dan" : ""}${d.tax ? ` pajak ${rupiah(d.tax)}` : ""}.</p>` : ""}
+          ${d.service || d.tax ? `<p class="muted sm rk-note">Sudah termasuk${d.service ? ` Service Charge ${rupiah(d.service)}` : ""}${d.service && d.tax ? " dan" : ""}${d.tax ? ` pajak ${rupiah(d.tax)}` : ""}.</p>` : ""}
         </div>`;
   
       const top = `<div class="card pad">
@@ -400,7 +400,7 @@
       title(s1, `Rekap Penjualan - ${brand}`, `Periode ${periodText(d)}  |  Dibuat ${stamp}`, 4);
       const kv = [
         ["Pendapatan", d.revenue, MONEY], ["Jumlah pesanan", d.count, INT], ["Rata-rata per pesanan", d.avg, MONEY],
-        ["Item terjual", d.itemsSold, INT], ["Termasuk layanan", d.service, MONEY], ["Termasuk pajak", d.tax, MONEY]
+        ["Item terjual", d.itemsSold, INT], ["Termasuk Service Charge", d.service, MONEY], ["Termasuk pajak", d.tax, MONEY]
       ];
       let r = 4;
       kv.forEach(([k, v, f]) => {
@@ -534,7 +534,7 @@
       let y = 164;
       if (d.service || d.tax) {
         doc.setFont("helvetica", "normal"); doc.setFontSize(8.5); doc.setTextColor(...MUTED);
-        doc.text(`Sudah termasuk${d.service ? ` layanan ${rp(d.service)}` : ""}${d.service && d.tax ? " dan" : ""}${d.tax ? ` pajak ${rp(d.tax)}` : ""}.`, M, y);
+        doc.text(`Sudah termasuk${d.service ? ` Service Charge ${rp(d.service)}` : ""}${d.service && d.tax ? " dan" : ""}${d.tax ? ` pajak ${rp(d.tax)}` : ""}.`, M, y);
         y += 22;
       }
   
