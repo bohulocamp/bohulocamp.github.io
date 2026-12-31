@@ -51,6 +51,7 @@
     };
   
     function addNotif(kind, title, text, isRead = false) {
+      if (notifs.some((n) => n.title === title && n.text === text && Date.now() - n.ts < 10000)) return; // pesanan dipecah: satu notifikasi
       notifs.unshift({ id: rid(6), kind, title, text, ts: Date.now(), read: isRead });
       notifs = notifs.slice(0, 40);
       saveNotifs();

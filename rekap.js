@@ -81,7 +81,7 @@
         } catch (e) { console.warn("Rekap: metode bayar tagihan tidak terbaca:", e.message); }
   
         if (my !== R.token) return; // ada permintaan yang lebih baru
-        R.data = compute(orders, payMethod, a, b, orders.length >= LIMIT);
+        R.data = compute(groupOrders(orders), payMethod, a, b, orders.length >= LIMIT);
         R.state = "ready";
       } catch (e) {
         if (my !== R.token) return;

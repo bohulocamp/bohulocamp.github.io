@@ -26,9 +26,9 @@ const Bill = (() => {
     if (st.sid !== sid) { st = { sid, items: [] }; save(); }
   }
 
-  function add(id, code, total) {
+  function add(id, code, total, grp) {
     sync();
-    st.items.push({ id, code, total });
+    st.items.push({ id, code, total, grp });
     save();
     renderBar();
   }
@@ -52,7 +52,7 @@ const Bill = (() => {
     const show = modeAkhir() && st.sid === Session.sid() && st.items.length && Session.holdsTable()
       && !(typeof Pay !== "undefined" && (Pay.active() || Pay.hasRec())) && !sheetOpen && !viewing;
     bar.hidden = !show;
-    if (show) bar.innerHTML = `<span>Tagihan meja &middot; ${st.items.length} pesanan &middot; ${rupiah(sum())}</span><button type="button" data-bill="open">Bayar</button>`;
+    if (show) bar.innerHTML = `<span>Tagihan meja &middot; ${new Set(st.items.map((i) => i.grp || i.id)).size} pesanan &middot; ${rupiah(sum())}</span><button type="button" data-bill="open">Bayar</button>`;
   }
 
   /* ---------- Tampilan tagihan ---------- */
@@ -72,7 +72,7 @@ const Bill = (() => {
         const it = st.items[n];
         const o = d.exists ? d.data() : null;
         if (!o || SKIP.includes(o.status) || o.payStatus === "lunas") drop.push(it.id);
-        else list.push({ id: it.id, code: o.code || it.code, total: o.total || 0, items: o.items || [], status: o.status });
+        else list.push({ id: it.id, code: o.code || it.code, total: o.total || 0, fee: o.fee || null, items: o.items || [], status: o.status, mejaId: o.mejaId, sessionId: o.sessionId, custName: o.custName, note: o.note, createdAt: o.createdAt });
       });
       if (drop.length) remove(drop);
     } catch (e) {
@@ -91,7 +91,11 @@ const Bill = (() => {
       return;
     }
     const total = list.reduce((a, o) => a + o.total, 0);
-    const f = Session.fee(total);
+    // pesanan bermode "ditambahkan": jumlahkan rincian tiap pesanan
+    const extra = list.map((o) => o.fee).filter((x) => x && x.mode === "add");
+    const sum = (k) => extra.reduce((a, x) => a + (x[k] || 0), 0);
+    const added = extra.length ? { service: sum("service"), tax: sum("tax"), round: sum("round") } : null;
+    const f = added || Session.cfg().feeMode === "add" ? null : Session.fee(total);
     const pc = Session.payConf();
     const avail = [pc.transfer && "transfer", pc.cash && "cash"].filter(Boolean);
     if (!avail.includes(state.payMethod)) state.payMethod = avail[0] || "";
@@ -99,14 +103,18 @@ const Bill = (() => {
     const toggle = avail.length ? `<div class="pay-pick"><div class="pay-pick-label">Metode pembayaran</div>
       <div class="pay-toggle ${both ? "" : "single"} ${state.payMethod === "cash" && both ? "right" : ""}"><i class="pt-thumb"></i>
         ${avail.map((m) => `<button type="button" data-pay="${m}" class="${state.payMethod === m ? "on" : ""}">${m === "transfer" ? "Transfer" : "Tunai"}</button>`).join("")}</div>
-      <div class="pay-pick-note">${state.payMethod === "transfer" ? "Bayar lewat QRIS atau rekening, lalu unggah bukti transfer." : "Bayar di kasir dengan menunjukkan kode pembayaran."}</div></div>`
+      <div class="pay-pick-note">${state.payMethod === "transfer" ? (Session.payConf().proof ? "Bayar lewat QRIS atau rekening, lalu unggah bukti transfer." : "Bayar lewat QRIS atau rekening, lalu tunjukkan bukti ke kasir.") : "Bayar di kasir dengan menunjukkan kode pembayaran."}</div></div>`
       : `<div class="sheet-block">${icon("info")}<span>Metode pembayaran belum tersedia. Hubungi kasir.</span></div>`;
-    body.innerHTML = list.map((o) => `<div class="bill-order">
+    body.innerHTML = groupOrders(list).map((o) => `<div class="bill-order">
         <div class="bill-head"><b>${esc(o.code)}</b><span>${rupiah(o.total)}</span></div>
-        <div class="bill-lines">${o.items.map((i) => `${i.qty}x ${esc(i.name)}`).join(", ")}</div></div>`).join("");
+        <div class="bill-lines">${o.items.map((i) => `<div class="bill-item"><span>${i.qty}x ${esc(i.name)}${i.qty > 1 ? ` <small>@ ${rupiah(i.price)}</small>` : ""}</span><span>${rupiah(i.price * i.qty)}</span></div>`).join("")}</div></div>`).join("");
     foot.innerHTML = `
-      <div class="row-sum"><span>Jumlah pesanan</span><span>${list.length}</span></div>
+      <div class="row-sum"><span>Jumlah pesanan</span><span>${groupOrders(list).length}</span></div>
       <div class="row-sum total"><span>Total tagihan</span><span>${rupiah(total)}</span></div>
+      ${added ? `<div class="fee-box"><div class="fee-row"><span>Subtotal</span><span>${rupiah(total - added.service - added.tax - added.round)}</span></div>
+        ${added.service ? `<div class="fee-row"><span>Service Charge</span><span>${rupiah(added.service)}</span></div>` : ""}
+        ${added.tax ? `<div class="fee-row"><span>Pajak</span><span>${rupiah(added.tax)}</span></div>` : ""}
+        ${added.round ? `<div class="fee-row"><span>Pembulatan</span><span>${rupiah(added.round)}</span></div>` : ""}</div>` : ""}
       ${f ? `<div class="fee-box"><div class="fee-title">Rincian sudah termasuk :</div>
         ${f.tRate ? `<div class="fee-row"><span>Pajak</span><span>${rupiah(f.tax)}</span></div>` : ""}
         ${f.sRate ? `<div class="fee-row"><span>Service Charge</span><span>${rupiah(f.service)}</span></div>` : ""}</div>` : ""}

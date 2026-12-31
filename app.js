@@ -227,13 +227,13 @@ function renderCartBar(bump) {
   bar.classList.toggle("hidden", count === 0);
   $("#cartCount").textContent = count;
   $("#cartItemsText").textContent = `${count} item di keranjang`;
-  $("#cartTotalText").textContent = `Total ${rupiah(total)}`;
+  $("#cartTotalText").textContent = `${typeof Session !== "undefined" && Session.cfg().feeMode === "add" ? "Subtotal" : "Total"} ${rupiah(total)}`;
   document.body.classList.toggle("has-cart", count > 0); // menggeser tombol chat agar tidak menimpa bar keranjang
   if (bump) { bar.classList.remove("bump"); void bar.offsetWidth; bar.classList.add("bump"); }
 }
 
 const MAX_LINES = 15, MAX_QTY = 99; // jenis menu per keranjang
-const PER_ORDER = 8; // batas yang lolos di server per pesanan; lebih dari ini dipecah otomatis
+const PER_ORDER = 7; // batas yang lolos di server per pesanan; lebih dari ini dipecah otomatis
 function changeQty(id, delta) {
   if (sending) { toast(SENDING_TEXT, "info", "info"); return; }
   if (delta > 0 && isSold(id)) { toast("Stok menu ini habis.", "warn", "info"); return; }
@@ -322,8 +322,23 @@ function renderSheet() {
      <textarea class="note" id="orderNote" rows="2" maxlength="200" placeholder="Catatan pesanan (opsional)">${esc(state.note)}</textarea>`;
 
   const f = Session.fee(total);
+  // mode "ditambahkan": dihitung per pesanan (keranjang besar dipecah), sama seperti saat dikirim
+  let added = null;
+  if (f && f.mode === "add") {
+    added = { service: 0, tax: 0, round: 0, total: 0 };
+    for (let i = 0; i < entries.length; i += PER_ORDER) {
+      const p = Session.fee(entries.slice(i, i + PER_ORDER).reduce((a, { m, qty }) => a + m.price * qty, 0));
+      ["service", "tax", "round", "total"].forEach((k) => added[k] += p[k]);
+    }
+  }
   const showAmt = Session.cfg().showFeeAmount === true; // checkbox di panel admin
-  const feeHTML = f ? `
+  const feeHTML = added ? `
+    <div class="fee-box">
+      <div class="fee-row"><span>Subtotal</span><span>${rupiah(total)}</span></div>
+      ${f.sRate ? `<div class="fee-row"><span>Service Charge</span><span>${rupiah(added.service)}</span></div>` : ""}
+      ${f.tRate ? `<div class="fee-row"><span>Pajak</span><span>${rupiah(added.tax)}</span></div>` : ""}
+      ${added.round ? `<div class="fee-row"><span>Pembulatan</span><span>${rupiah(added.round)}</span></div>` : ""}
+    </div>` : f ? `
     <div class="fee-box">
       <div class="fee-title">Rincian sudah termasuk :</div>
       ${f.tRate ? `<div class="fee-row"><span>Pajak</span>${showAmt ? `<span>${rupiah(f.tax)}</span>` : ""}</div>` : ""}
@@ -344,13 +359,13 @@ function renderSheet() {
           <i class="pt-thumb"></i>
           ${avail.map((m) => `<button type="button" data-pay="${m}" class="${state.payMethod === m ? "on" : ""}">${m === "transfer" ? "Transfer" : "Tunai"}</button>`).join("")}
         </div>
-        <div class="pay-pick-note">${state.payMethod === "transfer" ? "Bayar lewat QRIS atau rekening, lalu unggah bukti transfer." : "Bayar di kasir dengan menunjukkan kode pesanan."}</div></div>`;
+        <div class="pay-pick-note">${state.payMethod === "transfer" ? (Session.payConf().proof ? "Bayar lewat QRIS atau rekening, lalu unggah bukti transfer." : "Bayar lewat QRIS atau rekening, lalu tunjukkan bukti ke kasir.") : "Bayar di kasir dengan menunjukkan kode pesanan."}</div></div>`;
     }
   }
   if (!block && typeof Pay !== "undefined" && Pay.active()) block = "Selesaikan dulu pembayaran pesanan sebelumnya.";
   $("#sheetFoot").innerHTML = `
     <div class="row-sum"><span>Jumlah item</span><span>${count}</span></div>
-    <div class="row-sum total"><span>Total</span><span>${rupiah(total)}</span></div>
+    <div class="row-sum total"><span>Total</span><span>${rupiah(added ? added.total : total)}</span></div>
     ${feeHTML}
     ${payHTML}
     ${block ? `<div class="sheet-block">${icon("info")}<span>${esc(block)}</span></div>` : ""}
@@ -422,9 +437,9 @@ const dropPending = (id) => writePending(readPending().filter((p) => p.id !== id
 // catat pesanan yang sudah diterima server, lalu keluarkan dari keranjang
 function recordOrder(p) {
   const sameSession = p.sid === Session.sid();
-  if (typeof Live !== "undefined") Live.track(p.id, { code: p.code, meja: p.meja, status: p.awal ? "menunggu_bayar" : "baru" });
-  if (sameSession && typeof Trx !== "undefined") Trx.add({ id: p.id, code: p.code, total: p.total, mejaId: p.mejaId, meja: p.meja, items: p.items.map((i) => ({ name: i.name, qty: i.qty })) });
-  if (sameSession && p.nanti && typeof Bill !== "undefined") Bill.add(p.id, p.code, p.total); // masuk tagihan meja
+  if (typeof Live !== "undefined") Live.track(p.id, { code: p.grp || p.code, meja: p.meja, status: p.awal ? "menunggu_bayar" : "baru" });
+  if (sameSession && typeof Trx !== "undefined") Trx.add({ id: p.id, code: p.code, grp: p.grp, total: p.total, mejaId: p.mejaId, meja: p.meja, items: p.items.map((i) => ({ name: i.name, qty: i.qty })) });
+  if (sameSession && p.nanti && typeof Bill !== "undefined") Bill.add(p.id, p.code, p.total, p.grp); // masuk tagihan meja
   p.items.forEach((i) => {
     const left = (state.cart[i.id] || 0) - i.qty;
     if (left > 0) state.cart[i.id] = left; else delete state.cart[i.id];
@@ -502,13 +517,14 @@ async function placeOrder(when) {
   const finish = () => { sending = false; clearTimeout(slowSend); };
   for (const [n, part] of parts.entries()) {
     code = "ORD-" + (stamp + n).toString().slice(-6);
-    total = part.reduce((a, { m, qty }) => a + m.price * qty, 0);
+    const base = part.reduce((a, { m, qty }) => a + m.price * qty, 0);
+    total = Session.grand(base);
     orderId = null;
     let pending = null;
     try {
       if (typeof db !== "undefined") {
         const ref = db.collection("orders").doc(); // ID dibuat di HP supaya bisa dicek ulang
-        pending = { id: ref.id, code, total, mejaId: TABLE.id || "", meja, sid: Session.sid(), awal, nanti, method: state.payMethod, items: part.map(({ m, qty }) => ({ id: String(m.id), name: m.name, qty })) };
+        pending = { id: ref.id, code, grp: codes[0] || code, total, mejaId: TABLE.id || "", meja, sid: Session.sid(), awal, nanti, method: state.payMethod, items: part.map(({ m, qty }) => ({ id: String(m.id), name: m.name, qty })) };
         writePending([...readPending(), pending]);
         await ref.set({
           code,
@@ -523,7 +539,7 @@ async function placeOrder(when) {
           status: awal ? "menunggu_bayar" : "baru",
           ...(awal ? { payMethod: state.payMethod, proofs: [] } : {}),
           sessionId: Session.sid() || "",
-          fee: Session.fee(total) || {},
+          fee: Session.fee(base) || {},
           createdAt: firebase.firestore.FieldValue.serverTimestamp()
         });
         orderId = ref.id;
@@ -573,7 +589,7 @@ async function placeOrder(when) {
       <div class="done-ic">${icon("check")}</div>
       <h4>Terima kasih!</h4>
       <p>Pesanan Anda sedang disiapkan dan akan diantar ke ${esc(meja)}.</p>
-      <span class="code">${codes.join(", ")}</span>
+      <span class="code">${codes[0] || code}</span>
     </div>`;
   $("#sheetFoot").innerHTML = `<button class="btn-primary btn-block" id="btnDone">Kembali ke Menu</button>`;
 }

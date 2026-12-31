@@ -71,7 +71,18 @@ const stationsOf = (o) => [...new Set((o.items || []).map(stationOf))];
 const stationItems = (o, k) => (o.items || []).filter((i) => stationOf(i) === k);
 const LABEL = { dapur: "Makanan", bar: "Minuman" };
 const oldest = () => [...S.orders].reverse();
-const stBtn = (o, k, to, label) => `<button class="btn primary sm" data-st="${to}" data-k="${k}" data-id="${o.id}">${label}</button>`;
+const idsOf = (o) => (o.parts || [o]).map((p) => p.id).join(",");
+const stBtn = (o, k, to, label) => `<button class="btn primary sm" data-st="${to}" data-k="${k}" data-id="${idsOf(o)}">${label}</button>`;
+// kode yang ditampilkan = kode pecahan pertama (sama di semua layar)
+const headCode = (o, map) => (S.orders.find((x) => x.id === map[o.id]) || o).code;
+// tiket per rombongan: [{ o, lines }] ; extra memisahkan bagian yang tahapnya berbeda
+function tickets(list, linesOf, extra = () => "") {
+  const map = batchMap(S.orders);
+  return groupBy(list.filter((o) => linesOf(o).length), (o) => map[o.id] + "|" + extra(o)).map((g) => {
+    g.sort((a, b) => String(a.code).localeCompare(String(b.code)));
+    return { o: { ...g[0], parts: g, code: headCode(g[0], map) }, lines: g.flatMap(linesOf) };
+  });
+}
 const grid = (h, empty) => (h ? `<div style="display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(260px,1fr))">${h}</div>` : `<p class="muted">${empty}</p>`);
 
 /* ---------- Kemajuan per menu ----------
@@ -135,18 +146,19 @@ const cancelCard = (o, k, lines) => `<article class="card order" style="border:2
 
 function pgStation() {
   const k = ME.role;
-  const cancels = oldest().map((o) => [o, cancelLines(o, k)]).filter(([, l]) => l.length);
-  const list = oldest().filter((o) => ["baru", "diproses"].includes(o.status) && !["siap", "diantar"].includes((o.st || {})[k]) && todoLines(o, k).length);
+  const cancels = tickets(oldest(), (o) => cancelLines(o, k));
+  const open = oldest().filter((o) => ["baru", "diproses"].includes(o.status) && !["siap", "diantar"].includes((o.st || {})[k]));
+  const list = tickets(open, (o) => todoLines(o, k), (o) => ((o.st || {})[k] === "masak" ? "masak" : ""));
   const sold = S.soldout || [];
   return `<p><button class="btn ghost sm" data-auto="1">Cetak otomatis: ${autoOn() ? "Aktif" : "Mati"}</button></p>`
-    + grid(cancels.map(([o, l]) => cancelCard(o, k, l)).join("") + list.map((o) => ticket(o, k, todoLines(o, k), (o.st || {})[k] === "masak" ? stBtn(o, k, "siap", "Siap") : (stBtn(o, k, "masak", k === "bar" ? "Mulai buat" : "Mulai masak")) + `<button class="btn ghost sm" data-print="${o.id}">Cetak ulang</button>`)).join(""), "Tidak ada antrean.")
+    + grid(cancels.map(({ o, lines }) => cancelCard(o, k, lines)).join("") + list.map(({ o, lines }) => ticket(o, k, lines, (o.st || {})[k] === "masak" ? stBtn(o, k, "siap", "Siap") : (stBtn(o, k, "masak", k === "bar" ? "Mulai buat" : "Mulai masak")) + `<button class="btn ghost sm" data-print="${idsOf(o)}">Cetak ulang</button>`)).join(""), "Tidak ada antrean.")
     + `<div class="card" style="padding:16px;margin-top:16px"><b>Stok menu</b>${S.menu.filter((m) => m.active !== false && stationOf(m) === k).map((m) => `<p style="display:flex;justify-content:space-between;margin:8px 0"><span>${esc(m.name)}</span><button class="btn ghost sm" data-sold="${esc(m.id)}">${sold.includes(m.id) ? "Habis (ketuk: tersedia)" : "Tandai habis"}</button></p>`).join("")}</div>`;
 }
 
 function pgAntar() {
-  return grid(oldest().filter((o) => ["diproses", "siap"].includes(o.status)).flatMap((o) => stationsOf(o)
-    .filter((k) => (o.st || {})[k] !== "diantar" && readyLines(o, k).length)
-    .map((k) => ticket(o, k, readyLines(o, k), stBtn(o, k, "diantar", "Sudah diantar")))).join(""), "Belum ada yang siap diantar.");
+  const open = oldest().filter((o) => ["diproses", "siap"].includes(o.status));
+  return grid(["dapur", "bar"].flatMap((k) => tickets(open.filter((o) => (o.st || {})[k] !== "diantar"), (o) => readyLines(o, k))
+    .map(({ o, lines }) => ticket(o, k, lines, stBtn(o, k, "diantar", "Sudah diantar")))).join(""), "Belum ada yang siap diantar.");
 }
 
 // semua nama petugas yang ikut mengerjakan disimpan, dipisah koma ("Audan, Budi")
@@ -281,7 +293,7 @@ document.addEventListener("click", async (e) => {
   try {
     if (d.edit) openModal({ title: "Edit akun staf", small: true, body: `<form id="staffEdit" data-uid="${d.edit}" style="display:grid;gap:10px">${inputs(staffRows[d.edit])}<button class="btn primary" type="submit">Simpan</button></form>` });
     else if (d.staff) { await db.collection("staff").doc(d.staff).update({ active: d.on !== "1" }); renderPage(); }
-    else if (d.st) { b.disabled = true; await setStation(d.id, d.k, d.st); }
+    else if (d.st) { b.disabled = true; for (const id of d.id.split(",")) await setStation(id, d.k, d.st); }
     else {
       const has = (S.soldout || []).includes(d.sold), F = firebase.firestore.FieldValue;
       await db.doc("settings/soldout").set({ ids: has ? F.arrayRemove(d.sold) : F.arrayUnion(d.sold) }, { merge: true });
@@ -309,12 +321,15 @@ function autoPrint() {
   let old = {}, seen = false; // seen: perangkat ini sudah pernah mencatat cetakan
   try { const raw = localStorage.getItem(key); seen = raw !== null; old = JSON.parse(raw) || {}; } catch (e) { /* diabaikan */ }
   const next = {}, jobs = [];
+  const map = batchMap(S.orders), newest = {};
+  S.orders.forEach((o) => { newest[map[o.id]] = Math.max(newest[map[o.id]] || 0, msTime(o.createdAt)); });
   S.orders.forEach((o) => {
     let r = old[o.id];
     const items = stationItems(o, ME.role), sig = itemSig(o, ME.role), live = ["baru", "diproses", "siap"].includes(o.status);
     if (o.status === "dibatalkan") {
       if (r && !r.batal) { jobs.push([o, r.items, "BATAL"]); r = { ...r, batal: true }; }
     } else if (live && (r ? r.sig !== sig : items.length)) {
+      if (!r && Date.now() - newest[map[o.id]] < 6000) return; // tunggu pecahan lain tiba supaya jadi satu tiket
       const age = Date.now() - (toDate(o.updatedAt || o.createdAt) || new Date());
       if (r) { // sudah pernah dicetak: cetak selisihnya saja
         const plus = items.map((i) => ({ name: `${i.name} (total ${i.qty})`, qty: i.qty - qtyOf(r, i.id) })).filter((i) => i.qty > 0);
@@ -331,7 +346,8 @@ function autoPrint() {
     if (r) next[o.id] = r;
   });
   try { localStorage.setItem(key, JSON.stringify(next)); } catch (e) { return; }
-  if (autoOn()) jobs.forEach((j) => { if (j[1].length) printTicket(...j); });
+  if (autoOn()) groupBy(jobs.filter((j) => j[1].length), (j) => map[j[0].id] + "|" + j[2])
+    .forEach((g) => printTicket({ ...g[0][0], code: headCode(g[0][0], map) }, g.flatMap((j) => j[1]), g[0][2]));
 }
 setInterval(autoPrint, 1500);
 
@@ -339,8 +355,9 @@ document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-print],[data-auto]");
   if (!b) return;
   if (b.dataset.auto) { try { localStorage.setItem("sk_autoprint", autoOn() ? "off" : "on"); } catch (x) { /* diabaikan */ } renderPage(); return; }
-  const o = S.orders.find((x) => x.id === b.dataset.print);
-  if (o) printTicket(o, todoLines(o, ME.role), "CETAK ULANG");
+  const ids = b.dataset.print.split(",");
+  const list = ids.map((id) => S.orders.find((x) => x.id === id)).filter(Boolean);
+  if (list.length) printTicket({ ...list[0], code: headCode(list[0], batchMap(S.orders)) }, list.flatMap((o) => todoLines(o, ME.role)), "CETAK ULANG");
 });
 
 /* ---------- Waitress: struk pelanggan + tiket Dapur / Bar dalam satu kali cetak ---------- */
@@ -389,7 +406,7 @@ const sumOf = (list) => list.reduce((a, o) => a + (o.total || 0), 0);
 
 function unpaidSection() {
   const cards = Object.entries(unpaidGroups()).map(([key, list]) => `<article class="card order"><div class="order-head"><div><b>${esc(list[0].mejaName || "-")}</b><div class="muted sm">${esc(list.map((o) => o.custName).filter(Boolean)[0] || "")}</div></div><span class="st">Belum dibayar</span></div>
-    ${list.map((o) => `<label style="display:flex;gap:8px;margin:8px 0"><input type="checkbox" data-pick="${o.id}"${unpicked.has(o.id) ? "" : " checked"}><span style="flex:1"><b>${esc(o.code)}</b> · ${rupiah(o.total)}<br><small class="muted">${(o.items || []).map((i) => `${i.qty}x ${esc(i.name)}`).join(", ")}</small></span></label>`).join("")}
+    ${groupOrders(list).map((o) => `<label style="display:flex;gap:8px;margin:8px 0"><input type="checkbox" data-pick="${idsOf(o)}"${unpicked.has(o.id) ? "" : " checked"}><span style="flex:1"><b>${esc(o.code)}</b> · ${rupiah(o.total)}<br><small class="muted">${(o.items || []).map((i) => `${i.qty}x ${esc(i.name)}`).join(", ")}</small></span></label>`).join("")}
     <div class="order-foot" style="flex-wrap:wrap"><b>${rupiah(sumOf(picked(list)))}</b><div class="actions"><button class="btn primary sm" data-counter="cash" data-key="${esc(key)}">Terima tunai &amp; cetak</button><button class="btn ghost sm" data-counter="transfer" data-key="${esc(key)}">QRIS/Transfer diterima &amp; cetak</button></div></div></article>`).join("");
   return cards ? `<h3 style="margin:0 0 10px">Belum dibayar</h3><div class="orders" style="margin-bottom:18px">${cards}</div>` : "";
 }
@@ -421,7 +438,7 @@ async function payAtCounter(list, method, total, given) {
 document.addEventListener("change", (e) => {
   const id = e.target.dataset.pick;
   if (!id) return;
-  if (e.target.checked) unpicked.delete(id); else unpicked.add(id);
+  id.split(",").forEach((x) => (e.target.checked ? unpicked.delete(x) : unpicked.add(x)));
   renderPage();
 });
 

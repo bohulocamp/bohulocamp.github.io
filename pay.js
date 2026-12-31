@@ -46,7 +46,7 @@
     function deadline() {
       if (!order || !rec) return 0;
       const created = ms(order.createdAt) || Date.now();
-      return created + (rec.method === "cash" ? CASH_MS : TRANSFER_MS);
+      return created + (rec.method === "cash" || !Session.payConf().proof ? CASH_MS : TRANSFER_MS);
     }
     const expired = () => order && order.status === "menunggu_bayar" && Date.now() > deadline();
     const attemptsLeft = () => MAX_PROOF - ((order && order.proofs) || []).length;
@@ -236,12 +236,12 @@
             <div class="bank-row"><div><b>${esc(cfg.bankName || "Rekening")}</b><div class="acc">${esc(cfg.accNo)}</div><small>a.n. ${esc(cfg.accName || "-")}</small></div>
             <button type="button" class="copy-btn" data-copy="${esc(cfg.accNo)}">${icon("copy")}Salin</button></div></div>` : "";
       body.innerHTML = `${amount}${timer}${warn}${qris}${bank}
-        <div class="pay-block"><div class="pay-label">Unggah bukti transfer</div>
+        ${cfg.proof ? `<div class="pay-block"><div class="pay-label">Unggah bukti transfer</div>
           <label class="upload-box"><input type="file" accept="image/*" id="proofFile" hidden>
             <span id="proofHint">${icon("image")}<span>${picked ? esc(picked.name) : "Pilih foto bukti transfer"}</span></span></label>
           <img class="proof-thumb" id="proofPrev" alt="" ${pickedUrl ? `src="${pickedUrl}"` : "hidden"}>
-          <div class="qris-note">Sisa percobaan kirim: ${attemptsLeft()} kali.</div></div>`;
-      foot.innerHTML = `<button class="btn-primary btn-block" id="btnSendProof" ${picked ? "" : "disabled"}>Kirim bukti</button>
+          <div class="qris-note">Sisa percobaan kirim: ${attemptsLeft()} kali.</div></div>` : `<div class="sheet-block">${icon("info")}<span>Setelah transfer, tunjukkan bukti ke kasir atau waitress. Halaman ini berubah otomatis setelah dikonfirmasi.</span></div>`}`;
+      foot.innerHTML = `${cfg.proof ? `<button class="btn-primary btn-block" id="btnSendProof" ${picked ? "" : "disabled"}>Kirim bukti</button>` : `<button class="btn-primary btn-block" id="btnPayClose">Tutup</button>`}
         ${cfg.cash ? `<button type="button" class="btn-ghost btn-block" data-pay-switch="cash">Ganti ke Tunai (bayar di kasir)</button>` : ""}`;
       hydrateIcons();
     }

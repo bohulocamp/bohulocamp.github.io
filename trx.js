@@ -77,7 +77,7 @@ const Trx = (() => {
   }
 
   function add(e) {
-    list.unshift({ id: e.id, code: e.code, ts: Date.now(), sid: Session.sid(), mejaId: e.mejaId, meja: e.meja, total: e.total, items: e.items });
+    list.unshift({ id: e.id, code: e.code, grp: e.grp, ts: Date.now(), sid: Session.sid(), mejaId: e.mejaId, meja: e.meja, total: e.total, items: e.items });
     prune(); save(); watch(); renderNav();
   }
 
@@ -87,7 +87,7 @@ const Trx = (() => {
     const b = $("#btnMove");
     b.classList.toggle("is-off", !ms.ok);
     b.title = ms.ok ? "" : ms.why;
-    const unpaid = mode() === "off" ? 0 : current().filter((e) => valid(e) && !paid(e)).length;
+    const unpaid = mode() === "off" ? 0 : new Set(current().filter((e) => valid(e) && !paid(e)).map((e) => e.grp || e.id)).size;
     const tb = $("#trxBadge");
     tb.hidden = unpaid === 0;
     tb.textContent = unpaid;
@@ -112,12 +112,20 @@ const Trx = (() => {
     return d ? `<span class="trx-chip ${TONE[s] || ""}">${esc(LABEL[s] || s)}</span>` : `<span class="trx-chip">-</span>`;
   }
 
-  function card(e, withPay) {
-    const d = data(e);
-    const unpaid = withPay && mode() !== "off" && valid(e) && !paid(e);
+  // pecahan satu pesanan -> satu kartu (yang batal / beda status bayar tetap terpisah)
+  function cards(src, withPay) {
+    const key = (e) => { const d = data(e); return (e.grp || e.id) + "|" + (d && SKIP.includes(d.status) ? d.status : "") + "|" + ((d && d.payStatus) || ""); };
+    return groupBy(src, key).map((g) => card(g.sort((a, b) => String(a.code).localeCompare(String(b.code))), withPay)).join("");
+  }
+
+  function card(parts, withPay) {
+    const all = parts.map(data).filter(Boolean);
+    const e = { ...parts[0], total: parts.reduce((a, p) => a + (p.total || 0), 0), items: parts.flatMap((p) => p.items || []) };
+    const d = all.length ? mergeOrders(all) : null;
+    const unpaid = withPay && mode() !== "off" && valid(e) && !parts.every(paid);
     const payChip = withPay && mode() !== "off" && d && valid(e)
-      ? (paid(e) && d.dueAmount > 0 ? `<span class="trx-chip warn">Kurang bayar ${rupiah(d.dueAmount)}</span>`
-        : paid(e) ? `<span class="trx-chip ok">Lunas</span>` : `<span class="trx-chip warn">Belum dibayar</span>`) : "";
+      ? (parts.every(paid) && d.dueAmount > 0 ? `<span class="trx-chip warn">Kurang bayar ${rupiah(d.dueAmount)}</span>`
+        : parts.every(paid) ? `<span class="trx-chip ok">Lunas</span>` : `<span class="trx-chip warn">Belum dibayar</span>`) : "";
     const act = unpaid && ["awal", "pilih"].includes(mode()) && typeof Pay !== "undefined" && Pay.recId() === e.id
       ? `<button type="button" class="trx-btn" data-trx="pay">Lihat pembayaran</button>` : "";
     return `<div class="trx-card">
@@ -133,7 +141,7 @@ const Trx = (() => {
     if (view === "trx") {
       title.textContent = "Transaksi";
       const cur = current();
-      body.innerHTML = cur.length ? cur.map((e) => card(e, true)).join("")
+      body.innerHTML = cur.length ? cards(cur, true)
         : `<div class="empty" style="grid-column:auto">${icon("receipt")}<div>Belum ada transaksi di sesi meja ini.</div></div>`;
       // tagihan meja hanya untuk pesanan "bayar nanti" (tanpa payMethod)
       if (["akhir", "pilih"].includes(mode()) && cur.some((e) => valid(e) && !paid(e) && !(data(e) && data(e).payMethod))) {
@@ -142,7 +150,7 @@ const Trx = (() => {
     } else if (view === "hist") {
       title.textContent = "Riwayat";
       fetchHist();
-      body.innerHTML = list.length ? list.map((e) => card(e, false)).join("")
+      body.innerHTML = list.length ? cards(list, false)
         : `<div class="empty" style="grid-column:auto">${icon("history")}<div>Belum ada riwayat pesanan di perangkat ini.</div></div>`;
     } else if (view === "move") {
       renderMove(body, foot, title);

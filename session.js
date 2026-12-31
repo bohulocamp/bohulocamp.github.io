@@ -93,7 +93,7 @@ const Session = (() => {
         mode = open ? "ended" : "closed";
       }
     }
-    const sig = [typeof Gabung !== "undefined" && Gabung.status(), mode, sid, openErr, hoursText(), cfg.payMode, cfg.payTransfer, cfg.payCash, cfg.requireName, cfg.serviceRate, cfg.taxRate, cfg.showFeeAmount, cfg.acceptOrders].join("|");
+    const sig = [typeof Gabung !== "undefined" && Gabung.status(), mode, sid, openErr, hoursText(), cfg.payMode, cfg.payTransfer, cfg.payCash, cfg.proofUpload, cfg.requireName, cfg.serviceRate, cfg.taxRate, cfg.feeMode, cfg.roundTo, cfg.showFeeAmount, cfg.acceptOrders].join("|");
     if (sig !== lastSig) { lastSig = sig; listeners.forEach((fn) => { try { fn(mode); } catch (e) { console.error(e); } }); }
   }
 
@@ -196,6 +196,7 @@ const Session = (() => {
       mode: ["awal", "akhir", "pilih"].includes(cfg.payMode) ? cfg.payMode : "off", // awal | akhir | pilih | off
       transfer: cfg.payTransfer !== false && (hasQris || hasAcc),
       cash: cfg.payCash !== false,
+      proof: cfg.proofUpload === true,
       qrisUrl: cfg.qrisUrl || "", bankName: cfg.bankName || "", accNo: cfg.accNo || "", accName: cfg.accName || ""
     };
   }
@@ -204,6 +205,7 @@ const Session = (() => {
   function fee(total) {
     const s = Number(cfg.serviceRate) || 0, t = Number(cfg.taxRate) || 0;
     if (!s && !t) return null;
+    if (cfg.feeMode === "add") return addFee(total, s, t, cfg.roundTo ?? 0);
     const base0 = total / ((1 + s / 100) * (1 + t / 100));
     const service = Math.round(base0 * (s / 100));
     const tax = Math.round((base0 + service) * (t / 100));
@@ -218,7 +220,11 @@ const Session = (() => {
     return prev !== sid;
   }
 
+  /* total yang dibayar untuk harga menu sebesar "base" */
+  const grand = (base) => { const f = fee(base); return f && f.mode === "add" ? f.total : base; };
+
   return {
+    grand,
     start,
     onChange: (fn) => listeners.push(fn),
     mode: () => mode,

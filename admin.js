@@ -100,7 +100,9 @@
    };
    const COUNTED = ["baru", "diproses", "siap", "selesai"]; // status yang dihitung sebagai penjualan (sudah dibayar / masuk dapur)
    const PAY_TRANSFER_MS = 15 * 60000, PAY_CASH_MS = 30 * 60000, MAX_PROOF = 3;
-   const payDeadline = (o) => { const c = toDate(o.createdAt); return c ? c.getTime() + (o.payMethod === "cash" ? PAY_CASH_MS : PAY_TRANSFER_MS) : 0; };
+   const noProof = () => (S.settings || {}).proofUpload !== true;
+   const manualTf = (o) => o.status === "menunggu_bayar" && o.payMethod === "transfer" && noProof();
+   const payDeadline = (o) => { const c = toDate(o.createdAt); return c ? c.getTime() + (o.payMethod === "cash" || noProof() ? PAY_CASH_MS : PAY_TRANSFER_MS) : 0; };
    const mmss = (n) => { n = Math.max(0, Math.ceil(n / 1000)); return String(Math.floor(n / 60)).padStart(2, "0") + ":" + String(n % 60).padStart(2, "0"); };
    const NEXT = { baru: ["diproses", "Proses"], diproses: ["siap", "Tandai siap"], siap: ["selesai", "Selesaikan"] };
    
@@ -289,7 +291,15 @@
    const mejaOf = (x) => (x && x.mejaName) || "pelanggan";
    // "atas nama ..." hanya disebut bila admin mewajibkan nama pemesan
    const atasNama = (x) => ((S.settings || {}).requireName === true && x.custName ? " atas nama " + x.custName : "");
-   function announce(text) { beep(); toast(text); Voice.say(text); }
+   const said = {};
+  function announce(text) {
+    if (Date.now() - (said[text] || 0) < 5000) return; // pesanan yang dipecah: cukup diumumkan sekali
+    said[text] = Date.now();
+    beep(); toast(text); Voice.say(text);
+  }
+  // kelompok pesanan yang memuat id ini
+  const groupOf = (id, rows = S.orders) => groupOrders(rows).find((g) => (g.parts || [g]).some((p) => p.id === id));
+  const partsOf = (id, rows) => { const g = groupOf(id, rows); return g ? g.parts || [g] : []; };
    const msOf = (v) => (v && v.toMillis ? v.toMillis() : 0);
 
    function announceOrder(type, o, prev) {
@@ -300,6 +310,7 @@
        if (type !== "added" || !fresh) return;
        if (o.status === "baru" && ME.role !== "kasir") announce(`Ada pesanan baru dari ${mejaOf(o)}${atasNama(o)}`);
        if (o.status === "menunggu_bayar" && o.payMethod === "cash") announce(`Ada pesanan baru dari ${mejaOf(o)}${atasNama(o)}, akan membayar tunai di kasir`);
+       if (manualTf(o)) announce(`Ada pesanan baru dari ${mejaOf(o)}${atasNama(o)}, akan membayar transfer`);
        return;
      }
      if (o.status !== prev.status) {
@@ -412,6 +423,7 @@
            const p = c.doc.data();
            const prev = S.payments.find((x) => x.id === c.doc.id);
            const cash = p.status === "menunggu_bayar" && p.payMethod === "cash";
+           if (c.type === "added" && !prev && manualTf(p)) announce(`${mejaOf(p)} akan membayar tagihan lewat transfer`);
            if (c.type === "added" && !prev && cash) announce(`${mejaOf(p)} akan membayar tagihan di kasir`);
            if (c.type === "modified" && prev && cash && prev.payMethod !== "cash") announce(`${mejaOf(p)} mengganti pembayaran ke tunai`);
            if (c.type === "modified" && prev && p.status === "verifikasi" && prev.status !== "verifikasi") announce(`Ada bukti transfer tagihan dari ${mejaOf(p)}`);
@@ -542,12 +554,12 @@
      if (S.page === "tables" || S.page === "dashboard" || ((S.page === "orders" || S.page === "payments") && !$("#modalRoot").classList.contains("show"))) renderPage();
    }, 30000);
    // pesanan yang menunggu tindakan kasir/admin
-   const payNeedsAction = (p) => p.status === "verifikasi" || (p.status === "menunggu_bayar" && p.payMethod === "cash");
-   const needsAction = (o) => o.status === "baru" || o.status === "verifikasi" || (o.status === "menunggu_bayar" && o.payMethod === "cash");
+   const payNeedsAction = (p) => p.status === "verifikasi" || (p.status === "menunggu_bayar" && p.payMethod === "cash") || manualTf(p);
+   const needsAction = (o) => o.status === "baru" || o.status === "verifikasi" || (o.status === "menunggu_bayar" && o.payMethod === "cash") || manualTf(o);
    function updateBadge() {
      renderShopSwitch();
      { const bp = $("#badgePay"), np = S.payments.filter(payNeedsAction).length; if (bp) { bp.hidden = np === 0; bp.textContent = np; } }
-     const n = S.orders.filter((o) => needsAction(o)).length;
+     const n = groupOrders(S.orders).filter(needsAction).length;
      const b = $("#badgeOrders");
      b.hidden = n === 0;
      b.textContent = n;
@@ -641,10 +653,11 @@
    }
    
    function pgDashboard() {
-     const valid = S.orders.filter((o) => COUNTED.includes(o.status));
+     const all = groupOrders(S.orders);
+     const valid = all.filter((o) => COUNTED.includes(o.status));
      const today = valid.filter((o) => isToday(toDate(o.createdAt)));
      const revenue = today.reduce((a, o) => a + (o.total || 0), 0);
-     const baru = S.orders.filter((o) => o.status === "baru").length;
+     const baru = all.filter((o) => o.status === "baru").length;
      const aktif = S.menu.filter((m) => m.active !== false).length;
    
      const sold = {};
@@ -667,7 +680,7 @@
        <div class="dash-cols">
          <div class="card pad">
            <div class="section-title">Pesanan terbaru</div>
-           ${S.orders.length ? S.orders.slice(0, 6).map((o) => {
+           ${all.length ? all.slice(0, 6).map((o) => {
              const st = STATUS[o.status] || STATUS.baru;
              return `<div class="mini-order"><div><b>${esc(o.code || o.id)}</b><div class="muted sm">${esc(o.mejaName || "-")} &middot; ${fmtDT(toDate(o.createdAt))}</div></div>
                <div style="text-align:right"><b>${rupiah(o.total)}</b><div><span class="st ${st.cls}">${st.label}</span></div></div></div>`;
@@ -688,8 +701,11 @@
    function orderFeeHTML(o) {
      const f = o.fee || {};
      const calc = (o.items || []).reduce((a, i) => a + (i.price || 0) * (i.qty || 0), 0);
-     const warn = calc !== (o.total || 0)
-       ? `<div class="order-warn">${ic("info")}Total (${rupiah(o.total)}) tidak sama dengan jumlah harga item (${rupiah(calc)}). Periksa sebelum memproses.</div>` : "";
+     const expect = f.mode === "add" ? addFee(calc, f.sRate, f.tRate, f.step).total : calc;
+     const warn = o.parts ? o.parts.map((p) => (/order-warn/.test(orderFeeHTML(p)) ? `<div class="order-warn">${ic("info")}Total bagian ${esc(p.code)} tidak sama dengan harga itemnya. Periksa sebelum memproses.</div>` : "")).join("")
+       : expect !== (o.total || 0)
+       ? `<div class="order-warn">${ic("info")}Total (${rupiah(o.total)}) tidak sama dengan hitungan dari harga item (${rupiah(expect)}). Periksa sebelum memproses.</div>` : "";
+     if (f.mode === "add") return `<div class="order-fee">Subtotal ${rupiah(f.base)} &middot; Service Charge ${rupiah(f.service)} &middot; Pajak ${rupiah(f.tax)}${f.round ? ` &middot; Pembulatan ${rupiah(f.round)}` : ""}</div>` + warn;
      const parts = [];
      if (f.service) parts.push(`Service Charge: ${rupiah(f.service)}`);
      if (f.tax) parts.push(`Pajak ${Number(f.tRate) || 0}%: ${rupiah(f.tax)}`);
@@ -699,6 +715,7 @@
    
    // selisih setelah item diubah pada pesanan yang sudah dibayar
    function orderBalanceHTML(o) {
+     if (o.parts) return o.parts.map(orderBalanceHTML).join(""); // tombol refund / kurang bayar per dokumen
      const due = o.dueAmount > 0
        ? `<div class="refund-box"><b>Kurang bayar ${rupiah(o.dueAmount)}</b><span>Item ditambah setelah dibayar. Tagih ke pelanggan.</span><button class="btn primary sm" data-act="due-paid" data-id="${o.id}">Sudah diterima</button></div>` : "";
      const refund = o.refundStatus === "perlu"
@@ -715,7 +732,7 @@
        const left = payDeadline(o) - Date.now();
        line = o.payMethod === "cash"
          ? `Menunggu pembayaran tunai di kasir &middot; sisa ${mmss(left)}`
-         : `Menunggu bukti transfer &middot; sisa ${mmss(left)}${o.payNote ? ` &middot; ditolak: ${esc(o.payNote)}` : ""}`;
+         : `${noProof() ? "Menunggu konfirmasi transfer" : "Menunggu bukti transfer"} &middot; sisa ${mmss(left)}${o.payNote ? ` &middot; ditolak: ${esc(o.payNote)}` : ""}`;
      } else if (o.status === "verifikasi") line = `Bukti transfer ${(o.proofs || []).length}/${MAX_PROOF} menunggu verifikasi`;
      else if (o.status === "gagal") line = `Ditolak: ${esc(o.payNote || "-")}`;
      else if (o.payStatus === "lunas") {
@@ -735,15 +752,16 @@
      const payActs = o.status === "verifikasi"
        ? `<button class="btn primary sm" data-act="pay-approve" data-id="${o.id}">${ME.role === "waitress" ? "Setujui" : "Setujui &amp; cetak"}</button><button class="btn ghost sm" data-act="pay-reject" data-id="${o.id}">Tolak</button>`
        : o.status === "menunggu_bayar" && o.payMethod === "cash"
-         ? `<button class="btn primary sm" data-act="cash-accept" data-id="${o.id}">Terima tunai &amp; cetak</button>` : "";
+         ? `<button class="btn primary sm" data-act="cash-accept" data-id="${o.id}">Terima tunai &amp; cetak</button>`
+         : manualTf(o) ? `<button class="btn primary sm" data-act="pay-approve" data-id="${o.id}">${ME.role === "waitress" ? "Transfer diterima" : "Transfer diterima &amp; cetak"}</button>` : "";
      return `<article class="card order ${liveDay(S.df.orders) === null ? "readonly" : ""}">
        <div class="order-head">
          <div>${olderTag(o)}<b>${esc(o.code || o.id)}</b><div class="muted sm">${whoLine(o)}</div></div>
          <span class="st ${st.cls}">${st.label}</span>
        </div>
-       <ul class="order-items">${(o.items || []).map((i, n) => `<li><span>${i.qty}x ${esc(i.name)}</span><span class="oi-end">${rupiah((i.price || 0) * (i.qty || 0))}${canEdit(o) ? `
-         <button class="oi-btn" data-act="edit-item" data-id="${o.id}" data-n="${n}" aria-label="Ubah jumlah ${esc(i.name)}" title="Ubah jumlah">${ic("edit")}</button>
-         <button class="oi-btn danger" data-act="void-item" data-id="${o.id}" data-n="${n}" aria-label="Batalkan ${esc(i.name)}" title="Batalkan item">${ic("x")}</button>` : ""}</span></li>`).join("")}
+       <ul class="order-items">${(o.parts || [o]).flatMap((p) => (p.items || []).map((i, n) => `<li><span>${i.qty}x ${esc(i.name)}</span><span class="oi-end">${rupiah((i.price || 0) * (i.qty || 0))}${canEdit(p) ? `
+         <button class="oi-btn" data-act="edit-item" data-id="${p.id}" data-n="${n}" aria-label="Ubah jumlah ${esc(i.name)}" title="Ubah jumlah">${ic("edit")}</button>
+         <button class="oi-btn danger" data-act="void-item" data-id="${p.id}" data-n="${n}" aria-label="Batalkan ${esc(i.name)}" title="Batalkan item">${ic("x")}</button>` : ""}</span></li>`)).join("")}
          ${(o.voids || []).map((v) => `<li class="voided"><span>${v.qty}x ${esc(v.name)}</span><span>dibatalkan</span></li>`).join("")}</ul>
        ${o.note ? `<div class="order-note">Catatan: ${esc(o.note)}</div>` : ""}
        ${orderFeeHTML(o)}
@@ -762,7 +780,7 @@
    }
    
    function pgOrders() {
-     const rows = datedRows("orders");
+     const rows = groupOrders(datedRows("orders"));
      const count = (k) => (k === "semua" ? rows.length : k === "refund" ? rows.filter((o) => o.refundStatus === "perlu").length : rows.filter((o) => o.status === k).length);
      const core = ["semua", "baru", "diproses", "siap", "selesai", "dibatalkan"];
      const extra = ["menunggu_bayar", "verifikasi", "gagal", "kedaluwarsa", "refund"].filter((k) => count(k) > 0 || S.filterStatus === k);
@@ -1324,6 +1342,7 @@
            ${field("Mode pembayaran", `<select name="payMode"><option value="off" ${s.payMode !== "awal" && s.payMode !== "akhir" ? "selected" : ""}>Tanpa pembayaran di aplikasi (langsung ke dapur)</option><option value="awal" ${s.payMode === "awal" ? "selected" : ""}>Bayar di awal (Transfer / Tunai sebelum pesanan ke dapur)</option><option value="akhir" ${s.payMode === "akhir" ? "selected" : ""}>Bayar setelah makan (tagihan meja, sesi ditutup setelah lunas)</option><option value="pilih" ${s.payMode === "pilih" ? "selected" : ""}>Pelanggan memilih: Bayar Sekarang atau Bayar Nanti</option></select>`)}
            <div class="field"><label>Metode yang tersedia</label>
              <label class="tog"><span class="sw"><input type="checkbox" name="payTransfer" ${s.payTransfer !== false ? "checked" : ""}><i></i></span>Transfer (QRIS / rekening)</label>
+             <label class="tog" style="margin-top:8px"><span class="sw"><input type="checkbox" name="proofUpload" ${s.proofUpload === true ? "checked" : ""}><i></i></span>Pelanggan mengirim bukti transfer</label>
              <label class="tog" style="margin-top:8px"><span class="sw"><input type="checkbox" name="payCash" ${s.payCash !== false ? "checked" : ""}><i></i></span>Tunai di kasir</label>
            </div>
            ${imageField("Gambar QRIS kedai", "Foto/gambar QRIS statis. Tampil di kartu pembayaran pelanggan.", "qris", true)}
@@ -1344,9 +1363,13 @@
          </div>
          <div class="section-sep">
            <div class="section-title">Pajak &amp; biaya layanan</div>
-           <p class="muted sm" style="margin:-4px 0 12px;line-height:1.5">Harga menu dianggap SUDAH termasuk pajak dan layanan. Angka ini hanya dipakai untuk menampilkan rincian, tidak menambah total. Isi 0 untuk menyembunyikan.</p>
+           <p class="muted sm" style="margin:-4px 0 12px;line-height:1.5">Pilih apakah pajak dan Service Charge sudah termasuk di harga menu, atau ditambahkan di atasnya (pajak dan Service Charge dihitung dari harga menu). Isi 0 bila tidak dipakai.</p>
            <div class="grid2">
-             ${field("Biaya layanan (%)", `<input name="serviceRate" type="number" min="0" max="30" step="0.5" value="${s.serviceRate ?? 0}">`)}
+             ${field("Cara hitung", `<select name="feeMode"><option value="include">Sudah termasuk di harga menu</option><option value="add" ${s.feeMode === "add" ? "selected" : ""}>Ditambahkan di atas harga menu</option></select>`)}
+             ${field("Pembulatan ke atas (bila ditambahkan)", `<select name="roundTo">${[0, 100, 500, 1000].map((v) => `<option value="${v}" ${(s.roundTo ?? 0) === v ? "selected" : ""}>${v ? "Rp" + v : "Tanpa pembulatan"}</option>`).join("")}</select>`)}
+           </div>
+           <div class="grid2">
+             ${field("Service Charge (%)", `<input name="serviceRate" type="number" min="0" max="30" step="0.5" value="${s.serviceRate ?? 0}">`)}
              ${field("Pajak (%)", `<input name="taxRate" type="number" min="0" max="30" step="0.5" value="${s.taxRate ?? 0}">`)}
            </div>
            <label class="tog"><span class="sw"><input type="checkbox" name="showFeeAmount" ${s.showFeeAmount === true ? "checked" : ""}><i></i></span>Tampilkan nominal pajak &amp; service charge di keranjang pelanggan</label>
@@ -1616,19 +1639,22 @@
      });
    }
    
-   function openCancelForm(id) {
-     const o = S.orders.find((x) => x.id === id);
-     if (!o) return;
-     if (pendingBill(id) && pendingBill(id).status === "verifikasi") { toast("Verifikasi dulu bukti transfer tagihan meja ini."); return; }
+   // onlyThis: hanya dokumen ini (saat membatalkan item terakhir di satu pecahan)
+   function openCancelForm(id, onlyThis) {
+     const parts = onlyThis ? S.orders.filter((x) => x.id === id) : partsOf(id).filter((p) => p.status !== "dibatalkan");
+     if (!parts.length) return;
+     const o = mergeOrders(parts);
+     const heldOf = (p) => p.paidAmount ?? p.total;
+     if (parts.some((p) => (pendingBill(p.id) || {}).status === "verifikasi")) { toast("Verifikasi dulu bukti transfer tagihan meja ini."); return; }
      const paid = o.payStatus === "lunas";
-     const held = o.paidAmount ?? o.total; // uang yang benar-benar sudah diterima
+     const held = parts.reduce((a, p) => a + heldOf(p), 0); // uang yang benar-benar sudah diterima
      const full = o.status === "baru";
      openModal({
        title: paid ? "Batalkan pesanan berbayar" : "Batalkan pesanan", small: true,
        body: `<form id="cnForm">
          <p class="muted sm" style="line-height:1.5;margin-bottom:12px">${paid
            ? `Pesanan ${esc(o.code)} sudah dibayar (${rupiah(held)}). ${full ? "Belum diproses, jadi disarankan refund penuh." : "Sudah diproses: isi jumlah refund sesuai kebijakan (bagian yang sudah dibuat bisa ditahan)."}`
-           : `Seluruh pesanan ${esc(o.code)} akan dibatalkan.`}</p>
+           : onlyThis ? `${esc((o.items || []).map((i) => `${i.qty}x ${i.name}`).join(", "))} akan dibatalkan.` : `Seluruh pesanan ${esc(o.code)} akan dibatalkan.`}</p>
          ${paid ? field("Jumlah refund (Rp)", `<input name="amount" type="number" min="0" max="${held}" step="500" required value="${full ? held : ""}" placeholder="0 sampai ${held}">`) : ""}
          ${field("Alasan (opsional)", `<input name="note" maxlength="100" placeholder="Contoh: kedai kehabisan bahan">`, "Tercatat di Rekap bagian Pembatalan.")}
          <div class="modal-foot"><button type="button" class="btn ghost" data-close>Kembali</button><button class="btn danger" type="submit">Batalkan pesanan</button></div>
@@ -1639,16 +1665,22 @@
            const fd = new FormData(e.target);
            const note = (fd.get("note") || "").trim();
            const data = { status: "dibatalkan", cancelledAt: firebase.firestore.Timestamp.now(), cancelReason: note, cancelledBy: ME.name, dueAmount: 0, updatedAt: TS() };
+           let amount = 0;
            if (paid) {
-             const amount = Math.round(Number(fd.get("amount")));
+             amount = Math.round(Number(fd.get("amount")));
              if (!(amount >= 0 && amount <= held)) { toast("Jumlah refund harus 0 sampai " + rupiah(held)); return; }
-             Object.assign(data, { refundAmount: amount, refundStatus: amount > 0 ? "perlu" : "tidak", refundNote: note });
-           }
+                        }
            const btn = $("button[type=submit]", e.target); btn.disabled = true;
            try {
-             await cancelOrder(id, data);
+             let rest = amount;
+             await cancelOrders(parts.map((p) => {
+               if (!paid) return [p.id, data];
+               const back = Math.min(rest, heldOf(p));
+               rest -= back;
+               return [p.id, { ...data, refundAmount: back, refundStatus: back > 0 ? "perlu" : "tidak", refundNote: note }];
+             }));
              closeModal();
-             toast(data.refundAmount > 0 ? "Pesanan dibatalkan. Masuk daftar Perlu refund." : "Pesanan dibatalkan.");
+             toast(amount > 0 ? "Pesanan dibatalkan. Masuk daftar Perlu refund." : "Pesanan dibatalkan.");
            } catch (ex) { toast(txError(ex)); btn.disabled = false; }
          });
        }
@@ -1687,15 +1719,24 @@
      return { ref, data: snap.data() };
    }
 
-   function cancelOrder(id, data) {
+   function cancelOrders(entries) { // [[id, data]]
      return db.runTransaction(async (tx) => {
-       const ref = db.collection("orders").doc(id);
-       const snap = await tx.get(ref);
-       if (!snap.exists || snap.data().status === "dibatalkan") fail("Pesanan sudah dibatalkan atau dihapus.");
-       const bill = await readBill(tx, id);
-       tx.update(ref, data);
-       const patch = bill && billPatch(bill.data, id, null);
-       if (patch) tx.update(bill.ref, patch);
+       const refs = entries.map(([id]) => db.collection("orders").doc(id));
+       for (const ref of refs) {
+         const snap = await tx.get(ref);
+         if (!snap.exists || snap.data().status === "dibatalkan") fail("Pesanan sudah dibatalkan atau dihapus.");
+       }
+       const bills = new Map(); // id tagihan -> { ref, data, patch }
+       for (const [id] of entries) {
+         const found = await readBill(tx, id);
+         if (!found) continue;
+         const bill = bills.get(found.ref.id) || found;
+         const patch = billPatch(bill.data, id, null);
+         if (patch) { bill.data = { ...bill.data, ...patch }; bill.patch = { ...bill.patch, ...patch }; }
+         bills.set(found.ref.id, bill);
+       }
+       entries.forEach(([, data], n) => tx.update(refs[n], data));
+       bills.forEach((b) => { if (b.patch) tx.update(b.ref, b.patch); });
      });
    }
 
@@ -1735,12 +1776,15 @@
        if (!diffQty) return;
        if (qty <= 0) items.splice(n, 1); else item.qty = qty;
        if (!items.length) fail("Ini item terakhir. Gunakan tombol Batalkan pesanan.");
-       const total = items.reduce((a, i) => a + i.price * i.qty, 0);
+       const base = items.reduce((a, i) => a + i.price * i.qty, 0);
+       const added = (o.fee || {}).mode === "add" ? addFee(base, o.fee.sRate, o.fee.tRate, o.fee.step) : null;
+       const total = added ? (base ? added.total : 0) : base;
        const data = { items, total, count: items.reduce((a, i) => a + i.qty, 0), editedAt: firebase.firestore.Timestamp.now(), updatedAt: TS() };
        Object.assign(data, kitchenPatch(o, items, item.id, item.qty - (qty > 0 ? diffQty : 0)));
        if (diffQty < 0) data.voids = [...(o.voids || []), { id: item.id, name: item.name, price: item.price, qty: -diffQty, at: Date.now(), by: ME.name, reason: reason || "" }];
        const f = o.fee || {};
-       if (f.sRate || f.tRate) {
+       if (added) data.fee = added;
+       else if (f.sRate || f.tRate) {
          const s = Number(f.sRate) || 0, t = Number(f.tRate) || 0, base0 = total / ((1 + s / 100) * (1 + t / 100));
          const service = Math.round(base0 * (s / 100)), tax = Math.round((base0 + service) * (t / 100));
          data.fee = { sRate: s, tRate: t, service, tax, base: total - service - tax };
@@ -1765,7 +1809,7 @@
      const item = o && (o.items || [])[n];
      if (!item) return;
      const isVoid = mode === "void";
-     if (isVoid && o.items.length === 1) { openCancelForm(id); return; }
+     if (isVoid && o.items.length === 1) { openCancelForm(id, true); return; }
      openModal({
        title: isVoid ? "Batalkan item" : "Ubah jumlah", small: true,
        body: `<form id="itForm">
@@ -1781,7 +1825,7 @@
        mount(root) {
          const inp = $("input[name=qty]", root);
          const qty = () => (isVoid ? 0 : Math.max(1, Math.min(99, parseInt(inp.value, 10) || item.qty)));
-         const preview = () => { $("#itTotal", root).textContent = `Total pesanan: ${rupiah(o.total)} \u2192 ${rupiah(o.total + (qty() - item.qty) * item.price)}`; };
+         const preview = () => { $("#itTotal", root).textContent = `Total pesanan: ${rupiah(o.total)} \u2192 ${rupiah((() => { const sum = o.items.reduce((x, i) => x + i.price * i.qty, 0) + (qty() - item.qty) * item.price, f = o.fee || {}; return f.mode === "add" ? (sum ? addFee(sum, f.sRate, f.tRate, f.step).total : 0) : sum; })())}`; };
          preview();
          if (inp) inp.addEventListener("input", preview);
          $$("[data-step]", root).forEach((b) => b.addEventListener("click", () => { inp.value = Math.max(1, Math.min(99, qty() + Number(b.dataset.step))); preview(); }));
@@ -1801,8 +1845,8 @@
    /* ---------- Struk pesanan (printer thermal 58/80 mm atau printer biasa) ---------- */
    // nama petugas di struk
    function staffRows_(o) {
-     // struk yang dicetak waitress: cukup nama waitress yang mencetak
-     if (ME.role === "waitress") return [["Waitress", ME.name]];
+    // struk yang dicetak waitress: cukup nama waitress yang mencetak
+    if (ME.role === "waitress") return [["Waitress", ME.name]];
      const c = o.crew || {};
      const kasir = o.paidBy || (ME.role === "kasir" || ME.role === "admin" ? ME.name : "");
      // struk yang dicetak admin memuat semua petugas; selain admin hanya kasir
@@ -1836,9 +1880,10 @@
    ${(o.items || []).map((i) => `<div>${esc(i.name)}</div>${row(`${i.qty} x ${rupiah(i.price)}`, rupiah(i.price * i.qty))}`).join("")}
    ${o.note ? `<hr><div>Catatan: ${esc(o.note)}</div>` : ""}
    <hr>
+   ${f.mode === "add" ? row("Subtotal", rupiah(f.base)) + (f.service ? row("Service Charge", rupiah(f.service)) : "") + (f.tax ? row("Pajak", rupiah(f.tax)) : "") + (f.round ? row("Pembulatan", rupiah(f.round)) : "") : ""}
    ${row("TOTAL", rupiah(o.total), "big")}
-   ${f.tax ? row("Termasuk Pajak", rupiah(f.tax)) : ""}
-   ${f.service ? row("Termasuk Service Charge", rupiah(f.service)) : ""}
+   ${f.mode !== "add" && f.tax ? row("Termasuk Pajak", rupiah(f.tax)) : ""}
+   ${f.mode !== "add" && f.service ? row("Termasuk Service Charge", rupiah(f.service)) : ""}
    ${row("Status", pay + (method ? " (" + method + ")" : ""))}
    ${o.cashGiven ? row("Tunai", rupiah(o.cashGiven)) + row("Kembali", rupiah(o.change || 0)) : ""}
    ${o.dueAmount > 0 ? row("KURANG BAYAR", rupiah(o.dueAmount), "b") : ""}
@@ -1915,10 +1960,18 @@
          if (same) same.qty += i.qty; else items.push({ name: i.name, qty: i.qty, price: i.price });
        });
        const f = o.fee || {};
+       if (f.mode === "add") { fee.mode = "add"; fee.base = (fee.base || 0) + (f.base || 0); fee.round = (fee.round || 0) + (f.round || 0); }
        fee.service += f.service || 0; fee.tax += f.tax || 0; fee.sRate = f.sRate || fee.sRate; fee.tRate = f.tRate || fee.tRate;
      });
      if (!items.length) (p.lines || []).forEach((l) => items.push({ name: "Pesanan " + l.code, qty: 1, price: l.total }));
      return { ...p, items, fee, crew, mejaName: (first && first.mejaName) || p.mejaName, custName: p.custName || (first && first.custName), payStatus: p.status === "lunas" ? "lunas" : p.payStatus };
+   }
+
+   // baris tagihan: pecahan pesanan yang sama dijadikan satu
+   function billLines(p) {
+     const map = batchMap(S.orders);
+     return groupBy((p.lines || []).map((l, n) => ({ ...l, key: map[(p.orderIds || [])[n]] || n })), (l) => l.key)
+       .map((g) => ({ code: g.map((l) => l.code).sort()[0], total: g.reduce((a, l) => a + (l.total || 0), 0) }));
    }
 
    function paymentCard(p) {
@@ -1930,13 +1983,14 @@
      const acts = p.status === "verifikasi"
        ? `<button class="btn primary sm" data-act="bill-approve" data-id="${p.id}">Setujui &amp; cetak</button><button class="btn ghost sm" data-act="bill-reject" data-id="${p.id}">Tolak</button>`
        : p.status === "menunggu_bayar" && p.payMethod === "cash"
-         ? `<button class="btn primary sm" data-act="bill-cash" data-id="${p.id}">Terima tunai &amp; cetak</button>` : "";
+         ? `<button class="btn primary sm" data-act="bill-cash" data-id="${p.id}">Terima tunai &amp; cetak</button>`
+         : manualTf(p) ? `<button class="btn primary sm" data-act="bill-approve" data-id="${p.id}">Transfer diterima &amp; cetak</button>` : "";
      return `<article class="card order ${liveDay(S.df.payments) === null ? "readonly" : ""}">
        <div class="order-head">
          <div>${olderTag(p)}<b>${esc(p.code || p.id)}</b><div class="muted sm">${whoLine(p)}</div></div>
          <span class="st ${st.cls}">${st.label}</span>
        </div>
-       <ul class="order-items">${(p.lines || []).map((l) => `<li><span>Pesanan ${esc(l.code)}</span><span>${rupiah(l.total)}</span></li>`).join("")}</ul>
+       <ul class="order-items">${billLines(p).map((l) => `<li><span>Pesanan ${esc(l.code)}</span><span>${rupiah(l.total)}</span></li>`).join("")}</ul>
        ${warn}
        ${orderPayHTML(p)}
        <div class="order-foot"><b>${rupiah(p.total)}</b><div class="actions">${acts}
@@ -2024,7 +2078,9 @@
          try {
            const o = S.orders.find((x) => x.id === id);
            const b = db.batch();
-           b.update(db.collection("orders").doc(id), { status: el.dataset.to, updatedAt: TS() });
+           const rank = ["baru", "diproses", "siap", "selesai"], to = el.dataset.to;
+           partsOf(id).filter((p) => rank.indexOf(p.status) < rank.indexOf(to))
+             .forEach((p) => b.update(db.collection("orders").doc(p.id), { status: to, updatedAt: TS() }));
            // Proses -> perpanjang sesi meja (hanya bila pesanan ini milik sesi yang sedang berjalan)
            if (el.dataset.to === "diproses" && o && o.mejaId && o.sessionId) {
              const t = S.tables.find((x) => x.id === o.mejaId);
@@ -2039,7 +2095,7 @@
        case "pay-approve": {
          const o = S.orders.find((x) => x.id === id);
          if (!o) break;
-         if (await confirmBox({ title: "Setujui pembayaran", text: `Bukti transfer ${o.code} sesuai (${rupiah(o.total)})? Pesanan akan masuk ke dapur.`, ok: "Setujui" })) {
+         if (await confirmBox({ title: "Setujui pembayaran", text: manualTf(o) ? `Uang ${rupiah(o.total)} untuk ${o.code} sudah masuk ke rekening/QRIS? Pesanan akan masuk ke dapur.` : `Bukti transfer ${o.code} sesuai (${rupiah(o.total)})? Pesanan akan masuk ke dapur.`, ok: "Setujui" })) {
            try { await db.collection("orders").doc(id).update({ status: "baru", payStatus: "lunas", paidBy: ME.name, paidAt: TS(), updatedAt: TS() }); toast("Pembayaran disetujui."); extendSessionFor(o); }
            catch (ex) { toast(errMsg(ex)); }
          }
@@ -2054,7 +2110,7 @@
        }
        case "bill-approve": {
          const p = S.payments.find((x) => x.id === id);
-         if (p && await confirmBillTotal(p) && await confirmBox({ title: "Setujui pembayaran", text: `Bukti transfer ${p.code} sesuai (${rupiah(p.total)})? Semua pesanan di tagihan ini ditandai lunas.`, ok: "Setujui" })) {
+         if (p && await confirmBillTotal(p) && await confirmBox({ title: "Setujui pembayaran", text: manualTf(p) ? `Uang ${rupiah(p.total)} untuk ${p.code} sudah masuk ke rekening/QRIS? Semua pesanan di tagihan ini ditandai lunas.` : `Bukti transfer ${p.code} sesuai (${rupiah(p.total)})? Semua pesanan di tagihan ini ditandai lunas.`, ok: "Setujui" })) {
            try { await settlePayment(p); } catch (ex) { toast(errMsg(ex)); }
          }
          break;
@@ -2070,7 +2126,7 @@
        case "edit-item": openItemForm(id, Number(el.dataset.n), "edit"); break;
        case "void-item": openItemForm(id, Number(el.dataset.n), "void"); break;
        case "print-payment": { const p = findRow("payments", id); if (p) printHtml(receiptHtml(billAsOrder(p))); break; }
-         case "print-order": { const o = findRow("orders", id); if (o) printHtml(ME.role === "waitress" ? waitressSlips(o) : receiptHtml(o)); break; }
+         case "print-order": { const o = groupOf(id) || groupOf(id, S.df.orders.rows); if (o) printHtml(ME.role === "waitress" ? waitressSlips(o) : receiptHtml(o)); break; }
        case "due-paid": {
          const o = S.orders.find((x) => x.id === id);
          if (o && await confirmBox({ title: "Kurang bayar diterima", text: `Tandai ${rupiah(o.dueAmount)} sudah diterima dari ${o.mejaName || "pelanggan"}?`, ok: "Sudah diterima" })) {
@@ -2113,7 +2169,7 @@
          break;
        case "del-order":
          if (await confirmBox({ title: "Hapus pesanan", text: "Pesanan ini akan dihapus permanen, termasuk dari Rekap dan catatan Pembatalan.", ok: "Hapus", danger: true })) {
-           try { await db.collection("orders").doc(id).delete(); toast("Pesanan dihapus."); } catch (ex) { toast(errMsg(ex)); }
+           try { const b = db.batch(); (partsOf(id).length ? partsOf(id) : partsOf(id, S.df.orders.rows)).forEach((p) => b.delete(db.collection("orders").doc(p.id))); await b.commit(); toast("Pesanan dihapus."); } catch (ex) { toast(errMsg(ex)); }
          }
          break;
    
@@ -2243,9 +2299,11 @@
      const data = {
        name: fd.get("name").trim(), badge: fd.get("badge").trim(), tagline: fd.get("tagline").trim(),
        schedule, tzOffset: Number(fd.get("tzOffset")), sessionMinutes, serviceRate, taxRate,
+       feeMode: fd.get("feeMode") === "add" ? "add" : "include", roundTo: Number(fd.get("roundTo")) || 0,
        payMode, payTransfer, payCash, bankName, accNo, accName, qrisUrl: S.ups.qris.url,
        requireName: fd.get("requireName") === "on",
        showFeeAmount: fd.get("showFeeAmount") === "on",
+       proofUpload: fd.get("proofUpload") === "on",
        receiptWidth: Number(fd.get("receiptWidth")) || 58, dapurWidth: Number(fd.get("dapurWidth")) || 58, barWidth: Number(fd.get("barWidth")) || 58,
        jamBuka: open0 ? `${mm(open0.from).replace(":", ".")} - ${mm(open0.to).replace(":", ".")}` : "Tutup",
        heroImg: S.ups.hero.url, logo: S.ups.logo.url,
